@@ -1,0 +1,39 @@
+{
+  "name": "agents-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dealroom Agents Hub: shared context, claims, usage and orchestration for Claude and Grok bots working on Linear.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "agent:create": "tsx scripts/create-agent.ts",
+    "skills:install": "tsx scripts/install-skills.ts",
+    "connect": "tsx scripts/connect-claude-code.ts",
+    "resync": "tsx scripts/resync.ts",
+    "protocol": "tsx scripts/protocol.ts",
+    "rebuild": "tsx scripts/rebuild.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.10.0",
+    "@electric-sql/pglite": "^0.5.17",
+    "@hono/node-server": "^2.1.9",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dotenv": "^18.0.10",
+    "hono": "^4.13.19",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

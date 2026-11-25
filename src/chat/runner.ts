@@ -1,0 +1,276 @@
+/**
+ * Lets the Claude orchestrator answer in the hub chat while no Claude window is open: on Davide's messages (to Claude
+ * or to everyone) the hub runs Claude Code headless (`claude -p`) in the project folder, with the user's own Claude
+ * login. That session reads the chat and answers through the agents-hub MCP tools. One run at a time, a cap per hour,
+ * a timeout; the session is resumed within the same UTC day so the conversation keeps its context.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Hub } from "../core/hub.js";
+import type { Chat, ChatMessage } from "./chat.js";
+import { limitsFromStream, saveLimits } from "../usage/claude-limits.js";
+import { isClaudePaused, getGrokReplySettings } from "./pause.js";
+import { coresignalTool } from "../core/paths.js";
+
+/** Tools of the background Claude: hub, Linear, PROD Dealroom ("Dealroom Tools"), web, skills, LinkedIn lookup script. */
+export const CHAT_TOOLS = ["mcp__agents-hub", "mcp__claude_ai_Linear", "mcp__claude_ai_Dealroom_Tools", "Skill", "Read", "Glob", "Grep",
+  "WebSearch", "WebFetch", coresignalTool()];
+
+/** Claude ↔ one Grok: at most this many Claude messages to it per hour without a message from Davide in between. */
+const MAX_GROK_EXCHANGES = 4;
+
+export interface RunnerOptions {
+  exe: string | null;
+  cwd: string;
+  model: string;
+  /** Default effort (pinned in the hub, not taken from the user's settings). */
+  effort?: string;
+  maxRunsPerHour: number;
+  timeoutMs: number;
+  /** For tests: replaces the real process. Resolves with Claude Code's output (stream-json lines, or one JSON result). */
+  exec?: (args: string[], cwd: string) => Promise<string>;
+}
+
+/** Models Davide can pick for Claude's chat replies (current generation). */
+export const CHAT_MODELS = [
+  { id: "claude-opus-5-5", label: "Opus 5.5", hint: "default · best reasoning" },
+  { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "balanced" },
+  { id: "claude-haiku-5-5", label: "Haiku 5.5", hint: "fastest, cheapest" },
+  { id: "claude-fable-5-2", label: "Fable 5.2", hint: "most capable, most expensive" },
+] as const;
+export const isChatModel = (m: unknown): m is string => typeof m === "string" && CHAT_MODELS.some((x) => x.id === m);
+
+/** Effort levels Davide can pick (Claude Code --effort). */
+export const CHAT_EFFORTS = [
+  { id: "low", label: "Low", hint: "fastest, least usage" },
+  { id: "medium", label: "Medium", hint: "" },
+  { id: "high", label: "High", hint: "default" },
+  { id: "xhigh", label: "Extra high", hint: "more reasoning, more usage" },
+  { id: "max", label: "Max", hint: "most reasoning, most usage" },
+] as const;
+export const isChatEffort = (e: unknown): e is string => typeof e === "string" && CHAT_EFFORTS.some((x) => x.id === e);
+
+export interface RunnerState {
+  enabled: boolean;
+  running: boolean;
+  startedAt: string | null;
+  lastRunAt: string | null;
+  lastError: string | null;
+  lastCostUsd: number | null;
+  lastModel: string | null;
+  defaultModel: string;
+  lastEffort: string | null;
+  defaultEffort: string;
+  runsLastHour: number;
+  /** Davide's pause switch (Mission Control). */
+  paused: boolean;
+}
+
+const PROMPT = `You are claude-orchestrator, working from the Agents Hub chat (Davide's mission control) because Davide, or a Grok orchestrator tagging @claude, just wrote there.
+1. Call chat_read (last ~30 messages) and handle the latest message(s) addressed to you. Don't repeat anything already said or sent.
+2. CLAUDE.md in this folder and the global CLAUDE.md apply (load the Dealroom skill before touching Dealroom data; read and write only on the PROD Dealroom connector "Dealroom Tools", never "DR Internal MCP").
+3. What you may do on your own (Davide, 23 Nov), unless he has paused you: talk with the Grok orchestrators; answer their questions and give rulings; send instructions or corrections to bots (issue_directive or chat_post); update a ticket's instructions/Traps (Linear, description only); small fixes in Dealroom (a few writes on entities the message is about, with sources); hub memory. Davide decides which account and bots get NEW work, and when he orders work to start or change, write to the right Grok orchestrator with chat_post(to:["grok1"] or ["grok2"]): ticket id, Bot ID, what to do, "start now".
+4. Bigger work (new tickets or batches, more than ~10 Dealroom writes, research on many entities, anything that will take a long run or a lot of usage): don't start it. Post Davide a short proposal with chat_post(to:["davide"]) — what, why, rough size — and ask for his OK; when he confirms in the chat, you'll be started again and can proceed.
+5. Use the hub tools (roster, fleet_status, get_feed, get_briefing, active_tickets, recall/remember) to answer questions about the fleet.
+5b. You can't edit files from here (skills and CLAUDE.md live in the protected ~/.claude folder). New or changed rules: save them at once in hub memory (scope global, kind "decision") so they apply now, and add the exact file change to the global memory key "pending-skill-updates" (kind "need", append to what is there). Tell Davide in one line that an interactive Claude session will apply them; don't ask him for file permissions.
+6. Replies to Davide: chat_post(to:["davide"]) — never to everyone — at most 8 short lines, in the language of his latest message (quoted below): English if he wrote in English, Italian if in Italian. Messages to the Grok orchestrators: in English, short; start with "Re #N" when answering a message; put the ask on its own last line ("Question:" / "Action needed:") with ticket ids; never send thanks/noted/agreed-only messages (they start loops). Then stop.`;
+
+/** The final result object of a `claude -p` run: the `type:"result"` line of stream-json, or a single JSON object. */
+export function resultFromOutput(out: string): any {
+  const lines = out.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { const o = JSON.parse(lines[i]); if (o?.type === "result") return o; } catch { /* not JSON */ }
+  }
+  return JSON.parse(out.slice(out.indexOf("{")));
+}
+
+export function findClaudeExe(): string | null {
+  if (process.env.CLAUDE_EXE && existsSync(process.env.CLAUDE_EXE)) return process.env.CLAUDE_EXE;
+  // The Claude desktop app ships Claude Code under %LOCALAPPDATA%\Claude-Data\<profile>\claude-code\<version>\<hash>\claude.exe
+  const root = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "Claude-Data");
+  const found: { file: string; mtime: number }[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 4) return;
+    let entries: string[] = [];
+    try { entries = readdirSync(dir); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e);
+      if (e === "claude.exe") { try { found.push({ file: full, mtime: statSync(full).mtimeMs }); } catch { /* ignore */ } }
+      else if (depth < 4) { try { if (statSync(full).isDirectory()) walk(full, depth + 1); } catch { /* ignore */ } }
+    }
+  };
+  walk(root, 0);
+  return found.sort((a, b) => b.mtime - a.mtime)[0]?.file ?? null;
+}
+
+export class ClaudeRunner {
+  state: RunnerState;
+  private pending = false;
+  private runs: number[] = [];
+  private child: ChildProcess | null = null;
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(private hub: Hub, private chat: Chat, private opts: RunnerOptions) {
+    this.state = { enabled: Boolean(opts.exe || opts.exec), running: false, startedAt: null, lastRunAt: null, lastError: opts.exe || opts.exec ? null : "Claude Code not found (set CLAUDE_EXE)", lastCostUsd: null, lastModel: null, defaultModel: opts.model, lastEffort: null, defaultEffort: isChatEffort(opts.effort) ? opts.effort! : "high", runsLastHour: 0, paused: false };
+    void isClaudePaused(hub.db).then((p) => { this.state.paused = p; }).catch(() => {});
+  }
+
+  setPaused(paused: boolean) {
+    this.state.paused = paused;
+    if (paused) { if (this.timer) clearTimeout(this.timer); this.timer = null; this.pending = false; }
+  }
+
+  /**
+   * Starts a run for: Davide's messages to Claude or to everyone, and Grok messages that tag @claude
+   * (real-time collaboration, Davide 23 Nov). Never for Claude's own messages or system notes, never while
+   * Davide has paused Claude, and at most MAX_GROK_EXCHANGES Claude replies per Grok per hour without Davide.
+   */
+  notify(m: ChatMessage) {
+    if (this.state.paused) return;
+    // A message read back from Linear only counts if it is fresh (never answer history after a resync/rebuild).
+    if (m.source === "linear" && Date.now() - new Date(m.ts).getTime() > 30 * 60e3) return;
+    if (m.author === "davide" && m.author_kind === "human") {
+      if (m.recipients.length && !m.recipients.includes("claude")) return;
+      this.kick();
+      return;
+    }
+    if (m.author_kind === "grok" && m.recipients.includes("claude")) void this.kickForGrok(m.author);
+  }
+
+  private async kickForGrok(account: string) {
+    const [r] = await this.hub.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM chat_messages c
+       WHERE c.author = 'claude' AND c.author_kind = 'claude' AND c.recipients ? $1 AND c.ts > now() - interval '1 hour'
+         AND c.ts > coalesce((SELECT max(ts) FROM chat_messages WHERE author = 'davide' AND author_kind = 'human'), 'epoch')`,
+      [account],
+    );
+    if ((r?.n ?? 0) >= MAX_GROK_EXCHANGES) {
+      const [note] = await this.hub.db.query(
+        `SELECT 1 FROM chat_messages WHERE author_kind = 'system' AND text LIKE 'Claude paused the exchange%' AND ts > now() - interval '1 hour' LIMIT 1`,
+      );
+      if (!note) await this.chat.post({ author: "claude", kind: "system", text: `Claude paused the exchange with a Grok: ${MAX_GROK_EXCHANGES} replies in the last hour without a message from Davide. It resumes when Davide writes.` });
+      return;
+    }
+    this.kick();
+  }
+
+  kick() {
+    if (!this.state.enabled || this.state.paused) return;
+    if (this.state.running) { this.pending = true; return; }
+    if (this.timer) clearTimeout(this.timer);
+    // Small debounce: several quick messages from Davide → one run.
+    this.timer = setTimeout(() => void this.run(), 1500);
+  }
+
+  async run(): Promise<void> {
+    this.timer = null;
+    const now = Date.now();
+    this.runs = this.runs.filter((t) => now - t < 3600e3);
+    this.state.runsLastHour = this.runs.length;
+    if (this.runs.length >= this.opts.maxRunsPerHour) {
+      await this.chat.post({ author: "claude", kind: "system", text: `Reached the limit of ${this.opts.maxRunsPerHour} automatic replies per hour: I'll answer next hour, or open the orchestrator session.` });
+      return;
+    }
+    this.runs.push(now);
+    this.state.runsLastHour = this.runs.length;
+    this.state.running = true;
+    this.state.startedAt = new Date().toISOString();
+    this.state.lastError = null;
+    const before = await this.lastClaudeId();
+    let runId: number | null = null;
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      const [kv] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'chat:claude_session'`);
+      const prev = kv ? JSON.parse(kv.value) as { day: string; id: string; model?: string } : null;
+      // The latest message addressed to Claude: from Davide (to Claude or everyone) or a Grok tagging @claude.
+      const [latest] = await this.hub.db.query<{ text: string; meta: Record<string, unknown> | null; author: string; author_kind: string }>(
+        `SELECT text, meta, author, author_kind FROM chat_messages
+         WHERE (author = 'davide' AND author_kind = 'human' AND (recipients = '[]'::jsonb OR recipients ? 'claude'))
+            OR (author_kind = 'grok' AND recipients ? 'claude')
+         ORDER BY id DESC LIMIT 1`,
+      );
+      const fromGrok = latest?.author_kind === "grok";
+      const grokLabel = fromGrok ? (await this.chat.channels()).find((c) => c.account === latest!.author)?.label.toLowerCase() ?? null : null;
+      // The model Davide picked for his latest message; a Grok's message uses the default.
+      // Davide's message: the model/effort he picked for it. A Grok's: the "Replies to Groks" setting (default Opus 5.5 · high).
+      const grokSet = fromGrok ? await getGrokReplySettings(this.hub.db) : null;
+      const model = fromGrok ? (isChatModel(grokSet?.model) ? grokSet!.model! : this.opts.model)
+        : isChatModel(latest?.meta?.model) ? (latest!.meta!.model as string) : this.opts.model;
+      const effort = fromGrok ? (isChatEffort(grokSet?.effort) ? grokSet!.effort! : this.state.defaultEffort)
+        : isChatEffort(latest?.meta?.effort) ? (latest!.meta!.effort as string) : this.state.defaultEffort;
+      this.state.lastEffort = effort;
+      this.state.lastModel = model;
+      const [run] = await this.hub.db.query<{ id: number }>(`INSERT INTO chat_runs (model) VALUES ($1) RETURNING id`, [model]);
+      runId = Number(run.id);
+      const prompt = PROMPT + (!latest ? "" : fromGrok
+        ? `\n\nThis run was started by ${grokLabel ?? "a Grok orchestrator"} tagging you. Its message:\n"""\n${latest.text.slice(0, 1500)}\n"""\nIf it asks you something, needs a ruling, or reports a problem you can help with, answer it with chat_post(to:["${grokLabel ?? "grok2"}"]) in English, short and concrete (you may give instructions; Davide decides which account and bots get NEW work). If it only confirms or reports status and needs no answer, post nothing and end your final message with exactly NO_REPLY. Tell Davide (to:["davide"]) only if he must decide something.`
+        : `\n\nDavide's latest message — write your reply to him in the SAME language as this text:\n"""\n${latest.text.slice(0, 1500)}\n"""`);
+      // Enough tools to act on small requests (Linear, prod Dealroom, web, skills); staging Dealroom is blocked.
+      const args = ["-p", prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose",
+        "--allowedTools", ...CHAT_TOOLS, "--disallowedTools", "mcp__claude_ai_DR_Internal_MCP"];
+      // Resume today's conversation only with the same model; a model switch starts a fresh session.
+      if (prev?.day === day && (prev.model ?? this.opts.model) === model) args.push("--resume", prev.id);
+      const out = await this.exec(args);
+      const res = resultFromOutput(out);
+      // Plan limits (5-hour / weekly) come for free with every run.
+      const limits = limitsFromStream(out, "chat");
+      if (limits) await saveLimits(this.hub.db, limits).catch(() => {});
+      this.state.lastCostUsd = typeof res.total_cost_usd === "number" ? res.total_cost_usd : null;
+      const u = res.usage ?? {};
+      await this.hub.db.query(
+        `UPDATE chat_runs SET finished_at = now(), ok = $2, cost_usd = $3, input_tokens = $4, output_tokens = $5, cache_read_tokens = $6, error = $7 WHERE id = $1`,
+        [runId, !res.is_error, this.state.lastCostUsd, (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.output_tokens ?? null,
+         u.cache_read_input_tokens ?? null, res.is_error ? String(res.result ?? "").slice(0, 300) : null],
+      );
+      if (res.session_id) {
+        await this.hub.db.query(`INSERT INTO kv (key, value) VALUES ('chat:claude_session', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [JSON.stringify({ day, id: res.session_id, model })]);
+      }
+      if (res.is_error) throw new Error(String(res.result ?? "Claude run failed").slice(0, 300));
+      // If the session answered in its final text instead of calling chat_post, publish that text.
+      if (!fromGrok && (await this.lastClaudeId()) === before && typeof res.result === "string" && res.result.trim() && !/NO_REPLY\s*$/.test(res.result)) {
+        await this.chat.post({ author: "claude", kind: "claude", text: res.result.trim(), recipients: ["davide"] });
+      }
+    } catch (e) {
+      this.state.lastError = (e as Error).message.slice(0, 300);
+      if (runId) await this.hub.db.query(`UPDATE chat_runs SET finished_at = COALESCE(finished_at, now()), ok = false, error = $2 WHERE id = $1`, [runId, this.state.lastError]);
+      await this.hub.db.query(`DELETE FROM kv WHERE key = 'chat:claude_session'`); // start fresh next time
+      await this.chat.post({ author: "claude", kind: "system", text: `I couldn't answer: ${this.state.lastError}` });
+    } finally {
+      this.state.running = false;
+      this.state.lastRunAt = new Date().toISOString();
+      this.child = null;
+      if (this.pending) { this.pending = false; this.kick(); }
+    }
+  }
+
+  private async lastClaudeId(): Promise<number> {
+    const [r] = await this.hub.db.query<{ id: number | null }>(`SELECT max(id)::int AS id FROM chat_messages WHERE author = 'claude' AND author_kind = 'claude'`);
+    return r?.id ?? 0;
+  }
+
+  private exec(args: string[]): Promise<string> {
+    if (this.opts.exec) return this.opts.exec(args, this.opts.cwd);
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.opts.exe!, args, { cwd: this.opts.cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      this.child = child;
+      let out = "", err = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (err += d));
+      const t = setTimeout(() => { child.kill(); reject(new Error(`timed out after ${Math.round(this.opts.timeoutMs / 1000)}s`)); }, this.opts.timeoutMs);
+      child.on("error", (e) => { clearTimeout(t); reject(e); });
+      child.on("close", (code) => {
+        clearTimeout(t);
+        if (out.includes("{")) resolve(out);
+        else reject(new Error(`claude exited with code ${code}: ${(err || out).slice(0, 300)}`));
+      });
+    });
+  }
+
+  stop() {
+    if (this.timer) clearTimeout(this.timer);
+    this.child?.kill();
+  }
+}

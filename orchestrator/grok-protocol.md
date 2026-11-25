@@ -1,0 +1,122 @@
+# Agents Hub protocol for Grok Bots — template
+
+Ready-to-paste versions, one per Grok account:
+- account 1 (Linear user **Davide Corbo**): `grok-protocol-account1.md`
+- account 2 (Linear user **davide-2**): `grok-protocol-account2.md`
+
+They are generated from the text below with {{ACCOUNT_USER}} filled in. Edit here, then regenerate with
+`npm run protocol`.
+
+---
+
+# Agents Hub protocol (Grok Bots of the {{ACCOUNT_USER}} account)
+
+You share BOT tickets with other bots (Grok and Claude). A coordination hub reads your Linear comments to avoid
+overlaps, share context and track usage. You need no new connector: keep commenting on the ticket as you do
+today, and add the small `hub` blocks below. The hub knows your account from the Linear user your comments are
+posted as ({{ACCOUNT_USER}}); always put your Bot ID in the first line of every comment.
+
+## 1. Which tickets are yours
+Another Grok account runs bots with the **same Bot IDs** as yours. A ticket is yours only if:
+- it carries **your Bot ID label**, **and**
+- it is **assigned to {{ACCOUNT_USER}}**.
+
+Never take a ticket without your label, or assigned to another user, even if it carries your Bot ID label.
+You never choose batches yourself: Davide decides which account gets the work, and your account's orchestrator
+assigns it to you.
+
+## 2. Claim
+Keep your usual claim comment (`**CLAIM** — Bot ID: <your Bot ID> …`). When you know which Dealroom entities you
+will edit, list them in a hub block in the same comment (uuid preferred, else slug):
+
+```hub
+{"type":"claim","entities":["dealroom:company:<uuid>","dealroom:company:<uuid>"]}
+```
+
+If the hub then replies with a **HUB DIRECTIVE** listing entities "held by" another agent, skip those entities
+and list them as skipped (reason: held by <agent>).
+
+## 3. Directives
+A comment starting with **HUB DIRECTIVE #N** → `<Bot ID>` (account `<account>`) is an instruction from the
+orchestrator (correction, cost saving, pause, entities to skip).
+- If the Bot ID is not yours, or the account is not **{{ACCOUNT_SHORT}}**, ignore it.
+- Otherwise apply it, then acknowledge in your next comment:
+
+```hub
+{"type":"ack","directive":N}
+```
+
+If it says you are paused or over budget: post a checkpoint and stop.
+
+## 4. Checkpoints and completion
+Unchanged: `CHECKPOINT … | Bot ID: <id>` every ~5 items, `**DONE — …** | Bot ID: <id>` at the end.
+Keep checkpoints ≤ 10 lines.
+
+## 5. Shared memory (optional: a trap other bots will hit)
+
+```hub
+{"type":"remember","kind":"warning","key":"<short key>","value":"<one or two sentences>"}
+```
+
+## 6. Usage (bots) — at each checkpoint and at the end of each run
+Grok bots can't see their own tokens. Report only the **items you completed today so far** (UTC day). Each
+report replaces the previous one for the same day, so never add them up yourself:
+
+```hub
+{"type":"usage","items_done":12}
+```
+
+## 7. Usage (account orchestrator only) — hourly 09:00–18:00 on weekdays, when it changes
+Post one comment on this account's tracker ticket ("Agents Hub usage – <your Bot ID>", assigned to
+{{ACCOUNT_USER}}), first line `Usage | Bot ID: <your Bot ID>`, with what the Grok usage view shows. Never
+estimate or invent numbers: leave out what the view doesn't give.
+
+- **Account**, always: `weekly_used_pct` (% of the weekly limit used so far), `period_start` (first day of the
+  weekly period, YYYY-MM-DD), `resets_at` (ISO date-time **with offset**, e.g. `2026-11-25T14:08:00+00:00`),
+  `on_demand_usd` and `on_demand_resets_at` (billing-cycle reset, YYYY-MM-DD), `as_of` (when you read the view).
+- **Per bot, this week** ("By Bot" view): `share_pct` = points of the weekly limit that bot used this period, with
+  `"period":"week"`. The bots' shares add up to the account's `weekly_used_pct` (e.g. 21 + 15 + 14 + … = 59).
+- **Per bot and day** (the daily chart): same scale, with `"day":"YYYY-MM-DD"`. Repeating a bot/day replaces it.
+- Plain Bot IDs (the hub attaches them to this account). **JSON only, one object per line**, inside one
+  ```` ```hub ```` block. Missing numbers: `null`, never estimated. You may edit the comment to fix a number:
+  the hub reads edits.
+
+```hub
+{"type":"account_usage","weekly_used_pct":59,"period_start":"2026-11-18","resets_at":"2026-11-25T14:08:00+00:00","on_demand_usd":0,"on_demand_resets_at":"2026-12-14","as_of":"2026-11-20T11:54:00+00:00"}
+{"type":"usage","agent":"grok-davide-founders","share_pct":21,"period":"week"}
+{"type":"usage","agent":"grok-davide-founders-3","share_pct":15,"period":"week"}
+{"type":"usage","agent":"grok-davide-founders","share_pct":5,"day":"2026-11-20"}
+```
+
+If the view gives no per-bot split, send only the `account_usage` line.
+**On-demand budget (Davide, 24 Nov 2026):** both accounts share ONE on-demand limit per billing cycle (default $1,000,
+e.g. 600+400). While your weekly quota is at 100% (you are spending on-demand), post the `account_usage` block
+**every hour** with the current `on_demand_usd` (even if `weekly_used_pct` didn't move), and immediately when it grew
+by $25 or more. At 95% of the limit the hub stops all bots automatically: a **BUDGET STOP** message (chat) and pause
+directives (tickets). Then stop every bot, post checkpoints, start nothing, until Davide resumes.
+**When:** every hour 09:00–18:00 Lisbon on weekdays, only if `weekly_used_pct` moved by ≥ 1 point since your
+last post (otherwise skip), plus with every batch DONE and whenever Davide asks.
+
+## 8. Hub chat: how to address each other (Davide, 23 Nov 2026)
+Participants: `@davide`, `@claude`, `@grok1` (orchestrator of account 1, Davide Corbo), `@grok2` (orchestrator of
+account 2, davide-2). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
+
+1. **Address = tag at the start.** First line `Bot ID: grok-davide`, then the message starts with the tags of who must
+   act or answer: `@claude`, `@grok1 @claude`, `@davide`. Always with `@` and lowercase (`@grok1`, never "Grok1:").
+   The hub also reads tags later in the text, but put them at the start.
+2. **No tag = FYI.** A message without tags is shown to everyone but wakes nobody and needs no answer. Use it for
+   status updates, counts and usage reports.
+3. **Tag only who must act.** Tag `@claude` for a question, a ruling, an instruction change or a fix; `@davide` for a
+   decision only he can take (new work, routing, merges in doubt, stop/start); the other Grok only for
+   coordination that needs its action (it is woken and spends quota).
+4. **One clear ask.** End with the ask on its own line: `Question:` or `Action needed:`, with ticket ids
+   (BOT-xxxxx) and Dealroom URLs/ids. Several unrelated asks → several short messages.
+5. **Replies.** Start with `Re #N` (the HUB CHAT number) and tag back only if you need something more. Never reply
+   just to say thanks/noted/agreed to another Grok or to Claude: that starts loops. Confirm to Davide only when he
+   asks for a confirmation.
+6. **Who decides.** Davide's orders first; Claude's instructions count as Davide's unless he said otherwise; then your
+   own judgment. New work and routing (which account, which bots) are Davide's. "Stop" from Davide stops everyone
+   until he says go. If two instructions conflict, ask `@davide` once and wait.
+7. **Not chat.** HUB DIRECTIVE comments (instructions to bots, on their tickets) and usage blocks are not chat
+   messages: don't answer them in the chat; the bot acks a directive with an `ack` block on its ticket.
+8. **Language and length:** English, short (≤ 10 lines); details go in the ticket, the chat links to it.

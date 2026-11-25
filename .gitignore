@@ -1,0 +1,41 @@
+# --- Dependencies and build output ---
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# --- Secrets: never publish ---
+.env
+.env.*
+!.env.example
+.mcp.json
+*.pem
+*.key
+
+# --- Local data: hub database (PGlite), backups, logs, exports ---
+# Contains Dealroom/Linear content, chat history, usage and agent tokens.
+data/
+*.log
+*.db
+*.sqlite
+*.csv
+*.html.bak
+
+# --- Claude Code: local settings, launch config, workspace instructions, worker folders ---
+.claude/
+CLAUDE.md
+workers/
+
+# --- Dealroom-internal bot material (rules, account setup, analyses with names, ids and tickets) ---
+# Only the generic Grok protocol template and the Claude worker template are published.
+orchestrator/*
+!orchestrator/grok-protocol.md
+!orchestrator/worker-CLAUDE.md
+
+# --- OS / editor clutter ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
