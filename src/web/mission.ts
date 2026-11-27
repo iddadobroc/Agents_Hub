@@ -4,6 +4,8 @@ export const missionHtml = /* html */ `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=2" />
+<link rel="shortcut icon" href="/favicon.ico?v=2" />
 <title>Mission Control · Agents Hub</title>
 <style>
 :root{
@@ -87,6 +89,53 @@ header nav a:hover{background:var(--soft);color:var(--ink)}
 .ondemand .bar i{display:block;height:100%;border-radius:6px}
 .ondemand .mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--muted)}
 .ondemand .stopped{background:color-mix(in srgb,var(--bad) 14%,var(--panel));border-color:var(--bad)}
+/* decisions queue */
+.dq{margin-bottom:26px}
+.dq-head{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}
+.dq-head h2{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0;font-weight:600}
+.dq-count{background:var(--bad);color:#fff;border-radius:99px;font-size:11.5px;font-weight:700;padding:1px 8px}
+.dq-count.zero{background:var(--ok)}
+.dq-head .sum{color:var(--muted);font-size:12px}
+.dq-head .filters{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.dq-list{display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow:auto;padding-right:4px}
+.dcard{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow);animation:pop .35s ease}
+.dcard.high{box-shadow:0 0 0 1px color-mix(in srgb,var(--bad) 35%,transparent),var(--shadow)}
+.dmeta{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.dmeta .src{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-weight:600}
+.dmeta .src i{width:9px;height:9px;border-radius:50%;background:var(--c)}
+.dmeta .tag{padding:1px 7px;border-radius:99px;background:var(--soft)}
+.dmeta .hi{background:color-mix(in srgb,var(--bad) 15%,var(--panel));color:var(--bad);font-weight:600}
+.dmeta .id{margin-left:auto;font-variant-numeric:tabular-nums}
+.dtitle{font-weight:650;font-size:15px;margin:6px 0 4px}
+.dctx{font-size:13px;white-space:pre-wrap;word-wrap:break-word;color:var(--ink)}
+.dctx.clip{max-height:4.4em;overflow:hidden;-webkit-mask:linear-gradient(#000 60%,transparent);mask:linear-gradient(#000 60%,transparent)}
+.dmore{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:2px 0}
+.dlinks{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:12px}
+.dlinks a{color:var(--davide);text-decoration:none}.dlinks a:hover{text-decoration:underline}
+.dopts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.dopt{border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer;text-align:left;max-width:100%}
+.dopt:hover{border-color:var(--ink)}
+.dopt small{display:block;color:var(--muted);font-size:11.5px;margin-top:1px}
+.dopt.rec{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.dopt.rec small{color:color-mix(in srgb,var(--panel) 75%,transparent)}
+.dopt.rec::before{content:"\\2605  Recommended";display:block;font-size:10px;letter-spacing:.04em;text-transform:uppercase;opacity:.75;margin-bottom:1px}
+.dopt:disabled{opacity:.5;cursor:default}
+.dfoot{display:flex;gap:14px;align-items:center;margin-top:8px;font-size:12px}
+.dfoot button{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:0}
+.dfoot button:hover{color:var(--ink)}
+.dnote{width:100%;margin-top:8px;min-height:36px;border:1px solid var(--line);border-radius:10px;padding:7px 10px;font:inherit;font-size:13px;background:var(--bg);color:var(--ink);resize:vertical;display:none}
+.dnote.on{display:block}
+.dq-empty{background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:12px 14px;color:var(--muted);font-size:13px}
+.dq-sub{margin-top:14px}
+.dq-sub summary{cursor:pointer;color:var(--muted);font-size:12.5px;user-select:none}
+.dq-row{display:flex;gap:8px;align-items:baseline;font-size:12.5px;padding:5px 2px;border-bottom:1px solid var(--line)}
+.dq-row:last-child{border-bottom:0}
+.dq-row .st{flex:none;font-size:11px;padding:1px 7px;border-radius:99px;background:var(--soft);color:var(--muted)}
+.dq-row .st.done{background:color-mix(in srgb,var(--ok) 15%,var(--panel));color:var(--ok)}
+.dq-row .st.wait{background:color-mix(in srgb,var(--warn) 15%,var(--panel));color:var(--warn)}
+.dq-row .t{min-width:0;flex:1}
+.dq-row .t b{font-weight:600}
+.dq-row .m{color:var(--muted);flex:none}
 /* Claude usage */
 .usage{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow);margin-bottom:26px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:22px}
 .usage h4{margin:0 0 10px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -192,12 +241,13 @@ textarea:focus{border-color:var(--muted)}
 <header>
   <div class="logo"><i></i>Agents Hub <span style="color:var(--muted);font-weight:400">· Mission Control</span></div>
   <nav>
-    <a href="/overview">Overview</a><a href="/tickets">Tickets</a><a href="/usage">Usage</a><a href="/reviews">Reviews</a>
+    <a href="/overview">Overview</a><a href="/tickets">Tickets</a><a href="/usage">Usage</a><a href="/reviews">Reviews</a><a href="/quality">Quality</a>
     <a href="/directives">Directives</a><a href="/memory">Memory</a><a href="/agents">Agents</a>
   </nav>
 </header>
 <div class="wrap">
   <section class="left">
+    <div id="decisions" class="dq"></div>
     <div id="offline" class="offline">The Agents Hub isn't responding, so this page is out of date and messages can't be sent. Start it again with the Agents Hub icon on your desktop.</div>
     <div class="sec"><h2>Orchestrators</h2></div>
     <div id="orchs" class="orchs"></div>
@@ -622,6 +672,80 @@ function renderUsage() {
   rb.onclick = async () => { rb.disabled = true; rb.textContent = "Checking…"; await fetch("/api/claude/limits", { method: "POST" }).catch(() => {}); await refresh(); };
 }
 
+// ───────────── Decisions queue ─────────────
+let dqFilter = "all", dqSig = "", dqOpenCtx = new Set(), dqNotes = new Set();
+function dqColor(d) { return d.who.kind === "claude" ? "var(--claude)" : d.account ? grokColor(d.account) : "var(--muted)"; }
+function dqSource(d) { return esc(d.who.name) + (d.who.grok && !/orchestrator/.test(d.who.name) ? ' <span style="color:var(--muted);font-weight:400">· ' + esc(d.who.grok) + "</span>" : ""); }
+function dqMatches(d) {
+  if (dqFilter === "all") return true;
+  if (dqFilter === "claude") return d.who.kind === "claude";
+  return d.account === dqFilter;
+}
+function dqCard(d) {
+  const long = (d.context || "").length > 260;
+  const ctx = d.context ? '<div class="dctx' + (long && !dqOpenCtx.has(d.id) ? " clip" : "") + '">' + md(d.context) + "</div>" +
+    (long ? '<button class="dmore" data-more="' + d.id + '">' + (dqOpenCtx.has(d.id) ? "Show less" : "Show more") + "</button>" : "") : "";
+  const links = (d.links || []).length || d.ticket ? '<div class="dlinks">' +
+    (d.ticket ? '<a href="https://linear.app/dealroom/issue/' + esc(d.ticket) + '" target="_blank" rel="noopener">' + esc(d.ticket) + " ↗</a>" : "") +
+    (d.links || []).map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + " ↗</a>").join("") + "</div>" : "";
+  const opts = '<div class="dopts">' + d.options.map((o) => '<button class="dopt' + (o.key === d.recommended ? " rec" : "") + '" data-decide="' + d.id + '" data-opt="' + esc(o.key) + '">' +
+    esc(o.label) + (o.detail ? "<small>" + esc(o.detail) + "</small>" : "") + "</button>").join("") + "</div>";
+  return '<div class="dcard' + (d.priority === "high" ? " high" : "") + '" style="--c:' + dqColor(d) + '" data-id="' + d.id + '">' +
+    '<div class="dmeta"><span class="src"><i></i>' + dqSource(d) + "</span>" +
+      (d.priority === "high" ? '<span class="tag hi">Urgent</span>' : "") + (d.category ? '<span class="tag">' + esc(d.category) + "</span>" : "") +
+      "<span>" + ago(d.created_at) + '</span><span class="id">D-' + d.id + "</span></div>" +
+    '<div class="dtitle">' + esc(d.title) + "</div>" + ctx + links + opts +
+    '<textarea class="dnote' + (dqNotes.has(d.id) ? " on" : "") + '" id="dnote-' + d.id + '" placeholder="Note for whoever asked (optional): it goes with your answer"></textarea>' +
+    '<div class="dfoot"><button data-note="' + d.id + '">' + (dqNotes.has(d.id) ? "Hide note" : "+ Add a note") + '</button><button data-dismiss="' + d.id + '">Not needed, dismiss</button></div></div>';
+}
+function renderDecisions() {
+  const el = document.getElementById("decisions");
+  const q = live.decisions || { open: [], decided: [], closed: [], needs_human: [] };
+  // Don't rebuild while you're typing a note, or when nothing changed.
+  if (el.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
+  const sig = JSON.stringify([dqFilter, [...dqOpenCtx], [...dqNotes], q.open.map((d) => d.id + d.updated_at), q.decided.map((d) => d.id + d.status), q.closed.map((d) => d.id), q.needs_human.map((t) => t.identifier)]);
+  if (sig === dqSig) return;
+  dqSig = sig;
+  const open = q.open.filter(dqMatches);
+  const sources = [["all", "All"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude").map((o) => [o.id, o.name])];
+  const counts = Object.fromEntries(sources.map(([k]) => [k, q.open.filter((d) => k === "all" || (k === "claude" ? d.who.kind === "claude" : d.account === k)).length]));
+  const head = '<div class="dq-head"><h2>Your decisions</h2><span class="dq-count' + (q.open.length ? "" : " zero") + '">' + q.open.length + "</span>" +
+    '<span class="sum">' + (q.open.length ? "waiting for you" : "nothing waiting for you") + (q.decided.length ? " · " + q.decided.length + " answered, being applied" : "") +
+    (q.needs_human.length ? " · " + q.needs_human.length + " Linear ticket" + (q.needs_human.length === 1 ? "" : "s") + " in Needs Human" : "") + "</span>" +
+    '<div class="filters">' + sources.map(([k, n]) => '<button class="chip' + (dqFilter === k ? " on" : "") + '" data-dqf="' + esc(k) + '">' + esc(n) + (counts[k] ? " " + counts[k] : "") + "</button>").join("") + "</div></div>";
+  const list = open.length ? '<div class="dq-list">' + open.map(dqCard).join("") + "</div>"
+    : '<div class="dq-empty">' + (q.open.length ? "No open decision from this source." : "All clear: nobody is waiting for a decision from you. Claude, the Grok orchestrators and their bots put their questions here.") + "</div>";
+  const row = (d, st, cls, extra) => '<div class="dq-row"><span class="st ' + cls + '">' + st + '</span><span class="t"><b>' + esc(d.title) + "</b>" +
+    (d.decision_label ? " · " + esc(d.decision_label) : "") + (d.decision_note ? " · <i>" + esc(d.decision_note) + "</i>" : "") + (extra || "") +
+    '</span><span class="m">' + dqSource(d) + " · D-" + d.id + " · " + ago(d.decided_at || d.updated_at) + "</span></div>";
+  const decided = q.decided.length ? '<details class="dq-sub" open><summary>Answered, being applied (' + q.decided.length + ")</summary>" +
+    q.decided.map((d) => row(d, "applying", "wait", "")).join("") + "</details>" : "";
+  const closed = q.closed.length ? '<details class="dq-sub"><summary>Closed in the last 48 h (' + q.closed.length + ")</summary>" +
+    q.closed.map((d) => row(d, d.status === "done" ? "✓ done" : "dismissed", d.status === "done" ? "done" : "", d.done_note ? " → " + esc(d.done_note) : "")).join("") + "</details>" : "";
+  const nh = q.needs_human.length ? '<details class="dq-sub" open><summary>Linear tickets in Needs Human (' + q.needs_human.length + ")</summary>" +
+    q.needs_human.map((t) => '<div class="dq-row"><span class="st wait">Needs Human</span><span class="t"><a href="' + esc(t.url || ("https://linear.app/dealroom/issue/" + t.identifier)) + '" target="_blank" rel="noopener"><b>' + esc(t.identifier) + "</b></a> " + esc(t.title) + '</span><span class="m">' + esc(t.assignee || "") + (t.updated_at ? " · " + ago(t.updated_at) : "") + "</span></div>").join("") + "</details>" : "";
+  el.innerHTML = head + list + decided + closed + nh;
+}
+document.getElementById("decisions").addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.dqf) { dqFilter = b.dataset.dqf; dqSig = ""; renderDecisions(); return; }
+  if (b.dataset.more) { const id = Number(b.dataset.more); dqOpenCtx.has(id) ? dqOpenCtx.delete(id) : dqOpenCtx.add(id); dqSig = ""; renderDecisions(); return; }
+  if (b.dataset.note) { const id = Number(b.dataset.note); dqNotes.has(id) ? dqNotes.delete(id) : dqNotes.add(id); dqSig = ""; renderDecisions(); if (dqNotes.has(id)) document.getElementById("dnote-" + id)?.focus(); return; }
+  const id = Number(b.dataset.decide || b.dataset.dismiss);
+  if (!id) return;
+  const note = document.getElementById("dnote-" + id)?.value.trim() || null;
+  const card = b.closest(".dcard");
+  if (b.dataset.dismiss && !confirm("Dismiss D-" + id + "? Whoever asked is told that no action is needed.")) return;
+  card.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+  const url = "/api/decisions/" + id + (b.dataset.dismiss ? "/dismiss" : "/decide");
+  let r = null;
+  try { r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ option: b.dataset.opt, note }) }); } catch (err) { r = null; }
+  if (!r || !r.ok) { alert(r ? ((await r.json().catch(() => ({}))).error || "Could not save") : "The Agents Hub isn't responding"); card.querySelectorAll("button").forEach((x) => { x.disabled = false; }); return; }
+  dqNotes.delete(id); dqSig = "";
+  await refresh();
+});
+
 let hubDown = false;
 function setOffline(down) {
   hubDown = down;
@@ -633,7 +757,7 @@ async function refresh() {
     if (!r.ok) throw new Error("HTTP " + r.status);
     live = await r.json();
     setOffline(false);
-    renderOrchs(); renderOnDemand(); renderUsage(); renderBots(); renderChips(); renderChat(); renderTyping();
+    renderDecisions(); renderOrchs(); renderOnDemand(); renderUsage(); renderBots(); renderChips(); renderChat(); renderTyping();
   } catch (e) { console.warn(e); setOffline(true); }
 }
 

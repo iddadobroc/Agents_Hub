@@ -206,3 +206,32 @@ CREATE TABLE IF NOT EXISTS bot_week_share (
   reported_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (agent_id, period_start)
 );
+
+-- Decisions queue (Davide, 25 Nov 2026): one list of everything that waits on Davide, from Claude, the Grok
+-- orchestrators and their bots. Davide answers with a button in Mission Control; the answer is sent back to whoever
+-- asked (hub chat), and the asker closes the item when it has applied it.
+CREATE TABLE IF NOT EXISTS decisions (
+  id            BIGSERIAL PRIMARY KEY,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  asked_by      TEXT NOT NULL,                     -- claude | agent name (grok-davide-founders@davide.corbo …)
+  account       TEXT,                              -- Grok account that must receive the answer (null = Claude)
+  ticket        TEXT,
+  title         TEXT NOT NULL,
+  context       TEXT NOT NULL DEFAULT '',
+  links         JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{label, url}]
+  options       JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{key, label, detail?}]
+  recommended   TEXT,
+  category      TEXT,                              -- routing | merge | identity | rule | data | access | other
+  priority      TEXT NOT NULL DEFAULT 'normal',    -- high | normal | low
+  dedupe_key    TEXT,
+  status        TEXT NOT NULL DEFAULT 'open',      -- open | decided | done | dismissed
+  decision      TEXT,                              -- chosen option key
+  decision_label TEXT,
+  decision_note TEXT,
+  decided_at    TIMESTAMPTZ,
+  done_at       TIMESTAMPTZ,
+  done_note     TEXT,
+  source_ref    TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS decisions_status_idx ON decisions (status, created_at DESC);

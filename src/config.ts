@@ -37,6 +37,8 @@ export const config = {
     // Pinned effort (Davide, 23 Nov): independent of the user's Claude Code settings. low | medium | high | xhigh | max.
     effort: process.env.CHAT_EFFORT || "high",
     maxRunsPerHour: num("CHAT_MAX_RUNS_PER_HOUR", 20),
+    /** Anti-loop: Claude replies to one Grok per hour without a message from Davide. */
+    maxGrokRepliesPerHour: num("CHAT_MAX_GROK_REPLIES_PER_HOUR", 15),
     // Long enough for small fixes in Linear/Dealroom, not for big jobs (those need Davide's OK first).
     timeoutMs: num("CHAT_TIMEOUT_SECONDS", 900) * 1000,
   },

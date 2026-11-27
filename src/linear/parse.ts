@@ -16,7 +16,10 @@ export type HubAction =
   | { type: "account_usage"; agent: string; weekly_used_pct?: number; resets_at?: string; on_demand_usd?: number; note?: string;
       period_start?: string; on_demand_resets_at?: string; as_of?: string }
   | { type: "ack"; agent: string; directive: number; note?: string }
-  | { type: "remember"; agent: string; scope?: string; key: string; value: string; kind?: string };
+  | { type: "remember"; agent: string; scope?: string; key: string; value: string; kind?: string }
+  | { type: "decision"; agent: string; title: string; context?: string; options?: ({ key?: string; label: string; detail?: string } | string)[];
+      recommended?: string; links?: { label: string; url: string }[]; category?: string; priority?: string; ticket?: string; dedupe_key?: string }
+  | { type: "decision_done"; agent: string; id: number; note?: string };
 
 export interface ParseResult {
   actions: HubAction[];
@@ -45,9 +48,15 @@ export function isHubDirective(body: string): boolean {
   return /^\s*\*\*HUB DIRECTIVE #\d+\*\*/.test(body);
 }
 
+/** A comment the hub itself posted (directive or chat mirror): its text may quote hub blocks as examples. */
+export function isHubWritten(body: string): boolean {
+  return isHubDirective(body) || /^\s*\*\*HUB CHAT #\d+\*\*/.test(body);
+}
+
 export function parseComment(body: string, opts: { ticket: string; fallbackAgent?: string | null }): ParseResult {
   const res: ParseResult = { actions: [], errors: [] };
-  if (!body || isHubDirective(body)) return res;
+  // Never act on the hub's own comments: a chat message to the Groks may contain a block as an example.
+  if (!body || isHubWritten(body)) return res;
   const defaultAgent = findBotId(body) ?? opts.fallbackAgent ?? null;
 
   // 1. structured blocks
@@ -100,7 +109,7 @@ export function parseComment(body: string, opts: { ticket: string; fallbackAgent
   return res;
 }
 
-const BLOCK_TYPES = new Set(["claim", "release", "checkpoint", "done", "blocked", "note", "usage", "account_usage", "ack", "remember"]);
+const BLOCK_TYPES = new Set(["claim", "release", "checkpoint", "done", "blocked", "note", "usage", "account_usage", "ack", "remember", "decision", "decision_done"]);
 const NULL_WORDS = /^(null|none|n\/a|na|-|—|–|not shown|not available|unknown)\b/i;
 
 /**
@@ -232,6 +241,22 @@ function normaliseBlock(raw: any, defaultAgent: string | null): HubAction | { er
     case "remember":
       if (!raw.key || !raw.value) return { error: "remember needs key and value" };
       return { type: "remember", agent, scope: raw.scope, key: String(raw.key), value: String(raw.value), kind: raw.kind };
+    case "decision": {
+      // A question for Davide's decisions queue (Mission Control). Options: [{key,label,detail}] or plain strings.
+      const title = String(raw.title ?? raw.question ?? "").trim();
+      if (!title) return { error: "decision needs a title (the question for Davide)" };
+      const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown) => typeof o === "string" || (o && typeof o === "object")) : undefined;
+      const links = Array.isArray(raw.links) ? raw.links.filter((l: any) => l && typeof l.url === "string").map((l: any) => ({ label: String(l.label ?? l.url), url: String(l.url) })) : undefined;
+      return { type: "decision", agent, title, context: raw.context != null ? String(raw.context) : undefined, options, links,
+        recommended: raw.recommended != null ? String(raw.recommended) : undefined, category: raw.category ? String(raw.category) : undefined,
+        priority: raw.priority ? String(raw.priority) : undefined, ticket: raw.ticket ? String(raw.ticket) : undefined,
+        dedupe_key: raw.dedupe_key ? String(raw.dedupe_key) : undefined };
+    }
+    case "decision_done": {
+      const id = Number(String(raw.id ?? raw.decision ?? "").replace(/^D-/i, ""));
+      if (!Number.isInteger(id) || id <= 0) return { error: "decision_done needs the numeric decision id" };
+      return { type: "decision_done", agent, id, note: raw.note != null ? String(raw.note) : undefined };
+    }
     default:
       return { error: `unknown hub block type ${JSON.stringify(raw.type)}` };
   }

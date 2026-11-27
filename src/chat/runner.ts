@@ -18,8 +18,25 @@ import { coresignalTool } from "../core/paths.js";
 export const CHAT_TOOLS = ["mcp__agents-hub", "mcp__claude_ai_Linear", "mcp__claude_ai_Dealroom_Tools", "Skill", "Read", "Glob", "Grep",
   "WebSearch", "WebFetch", coresignalTool()];
 
-/** Claude ↔ one Grok: at most this many Claude messages to it per hour without a message from Davide in between. */
-const MAX_GROK_EXCHANGES = 4;
+/**
+ * Cost guard (Davide, 25 Nov 2026: a day-long resumed session grew to ~400k tokens and every tool call re-read it,
+ * ~$9 per run). A run resumes the previous session only when it ended less than RESUME_WINDOW_MIN ago, with the same
+ * model, and at most MAX_RESUMES times in a row; otherwise it starts fresh (the chat history comes from chat_read and
+ * the rules from hub memory). No subagents, and a cap on turns per run.
+ */
+export const RESUME_WINDOW_MIN = 20;
+export const MAX_RESUMES = 3;
+export const MAX_TURNS = 40;
+/** Decision answers clicked within this window are applied together in one run. */
+export const DECISION_DEBOUNCE_MS = 60_000;
+export function shouldResume(prev: { id?: string; model?: string; at?: string; resumes?: number } | null, model: string, now = Date.now()): boolean {
+  if (!prev?.id || !prev.at || (prev.model && prev.model !== model)) return false;
+  const age = now - Date.parse(prev.at);
+  return age >= 0 && age < RESUME_WINDOW_MIN * 60e3 && (prev.resumes ?? 0) < MAX_RESUMES;
+}
+
+/** Claude ↔ one Grok: default cap of Claude messages to it per hour without a message from Davide in between (anti-loop). */
+const DEFAULT_MAX_GROK_REPLIES = 15;
 
 export interface RunnerOptions {
   exe: string | null;
@@ -28,6 +45,8 @@ export interface RunnerOptions {
   /** Default effort (pinned in the hub, not taken from the user's settings). */
   effort?: string;
   maxRunsPerHour: number;
+  /** Anti-loop guard: Claude replies to one Grok per hour without a message from Davide (CHAT_MAX_GROK_REPLIES_PER_HOUR, default 15). */
+  maxGrokRepliesPerHour?: number;
   timeoutMs: number;
   /** For tests: replaces the real process. Resolves with Claude Code's output (stream-json lines, or one JSON result). */
   exec?: (args: string[], cwd: string) => Promise<string>;
@@ -69,11 +88,12 @@ export interface RunnerState {
 }
 
 const PROMPT = `You are claude-orchestrator, working from the Agents Hub chat (Davide's mission control) because Davide, or a Grok orchestrator tagging @claude, just wrote there.
-1. Call chat_read (last ~30 messages) and handle the latest message(s) addressed to you. Don't repeat anything already said or sent.
+1. Call chat_read (last ~30 messages) and handle the latest message(s) addressed to you. Don't repeat anything already said or sent. Also call list_decisions(status:["decided"]): items asked by claude-orchestrator that Davide already answered are yours to apply now (then close_decision).
 2. CLAUDE.md in this folder and the global CLAUDE.md apply (load the Dealroom skill before touching Dealroom data; read and write only on the PROD Dealroom connector "Dealroom Tools", never "DR Internal MCP").
 3. What you may do on your own (Davide, 23 Nov), unless he has paused you: talk with the Grok orchestrators; answer their questions and give rulings; send instructions or corrections to bots (issue_directive or chat_post); update a ticket's instructions/Traps (Linear, description only); small fixes in Dealroom (a few writes on entities the message is about, with sources); hub memory. Davide decides which account and bots get NEW work, and when he orders work to start or change, write to the right Grok orchestrator with chat_post(to:["grok1"] or ["grok2"]): ticket id, Bot ID, what to do, "start now".
-4. Bigger work (new tickets or batches, more than ~10 Dealroom writes, research on many entities, anything that will take a long run or a lot of usage): don't start it. Post Davide a short proposal with chat_post(to:["davide"]) — what, why, rough size — and ask for his OK; when he confirms in the chat, you'll be started again and can proceed.
+4. Bigger work (new tickets or batches, more than ~10 Dealroom writes, research on many entities, anything that will take a long run or a lot of usage), and anything only Davide can decide (routing, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases): don't start it. File it in his decisions queue with ask_decision (short question, context with evidence, 2-5 options, your recommendation, ticket/links, dedupe_key) and tell him in one chat line that it's in the queue. A message from Davide that starts with "Decision D-<n>" is his answer from that queue: apply exactly what he chose, then close_decision(<n>, note).
 5. Use the hub tools (roster, fleet_status, get_feed, get_briefing, active_tickets, recall/remember) to answer questions about the fleet.
+5a. Keep each run small and cheap: you are a coordinator, not a worker. Never do research on many entities yourself (no reviewing whole tickets item by item, no long Dealroom/web sweeps): route that work to the right bot (via its Grok orchestrator) or file it in the decisions queue. Subagents are not available here.
 5b. You can't edit files from here (skills and CLAUDE.md live in the protected ~/.claude folder). New or changed rules: save them at once in hub memory (scope global, kind "decision") so they apply now, and add the exact file change to the global memory key "pending-skill-updates" (kind "need", append to what is there). Tell Davide in one line that an interactive Claude session will apply them; don't ask him for file permissions.
 6. Replies to Davide: chat_post(to:["davide"]) — never to everyone — at most 8 short lines, in the language of his latest message (quoted below): English if he wrote in English, Italian if in Italian. Messages to the Grok orchestrators: in English, short; start with "Re #N" when answering a message; put the ask on its own last line ("Question:" / "Action needed:") with ticket ids; never send thanks/noted/agreed-only messages (they start loops). Then stop.`;
 
@@ -110,6 +130,7 @@ export class ClaudeRunner {
   private pending = false;
   private runs: number[] = [];
   private child: ChildProcess | null = null;
+  private nextTrigger: "davide" | "decision" | "grok" | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(private hub: Hub, private chat: Chat, private opts: RunnerOptions) {
@@ -119,13 +140,14 @@ export class ClaudeRunner {
 
   setPaused(paused: boolean) {
     this.state.paused = paused;
-    if (paused) { if (this.timer) clearTimeout(this.timer); this.timer = null; this.pending = false; }
+    // Pause stops everything at once, including a run in progress (it is what Davide uses to stop spending).
+    if (paused) { if (this.timer) clearTimeout(this.timer); this.timer = null; this.pending = false; this.child?.kill(); }
   }
 
   /**
    * Starts a run for: Davide's messages to Claude or to everyone, and Grok messages that tag @claude
    * (real-time collaboration, Davide 23 Nov). Never for Claude's own messages or system notes, never while
-   * Davide has paused Claude, and at most MAX_GROK_EXCHANGES Claude replies per Grok per hour without Davide.
+   * Davide has paused Claude, and at most maxGrokRepliesPerHour Claude replies per Grok per hour without Davide.
    */
   notify(m: ChatMessage) {
     if (this.state.paused) return;
@@ -133,7 +155,8 @@ export class ClaudeRunner {
     if (m.source === "linear" && Date.now() - new Date(m.ts).getTime() > 30 * 60e3) return;
     if (m.author === "davide" && m.author_kind === "human") {
       if (m.recipients.length && !m.recipients.includes("claude")) return;
-      this.kick();
+      // Answers from the decisions queue: wait a minute so several clicks are applied in ONE run.
+      this.kick(m.meta?.decision != null ? "decision" : "davide");
       return;
     }
     if (m.author_kind === "grok" && m.recipients.includes("claude")) void this.kickForGrok(m.author);
@@ -146,34 +169,49 @@ export class ClaudeRunner {
          AND c.ts > coalesce((SELECT max(ts) FROM chat_messages WHERE author = 'davide' AND author_kind = 'human'), 'epoch')`,
       [account],
     );
-    if ((r?.n ?? 0) >= MAX_GROK_EXCHANGES) {
+    const max = this.opts.maxGrokRepliesPerHour ?? DEFAULT_MAX_GROK_REPLIES;
+    if ((r?.n ?? 0) >= max) {
+      // Tell Davide once per hour (a message to him, not a silent system note): any message of his unlocks it.
       const [note] = await this.hub.db.query(
-        `SELECT 1 FROM chat_messages WHERE author_kind = 'system' AND text LIKE 'Claude paused the exchange%' AND ts > now() - interval '1 hour' LIMIT 1`,
+        `SELECT 1 FROM chat_messages WHERE text LIKE 'Anti-loop:%' AND ts > now() - interval '1 hour' LIMIT 1`,
       );
-      if (!note) await this.chat.post({ author: "claude", kind: "system", text: `Claude paused the exchange with a Grok: ${MAX_GROK_EXCHANGES} replies in the last hour without a message from Davide. It resumes when Davide writes.` });
+      if (!note) {
+        const label = (await this.chat.channels()).find((c) => c.account === account)?.label ?? account;
+        await this.chat.post({ author: "claude", kind: "claude", recipients: ["davide"],
+          text: `Anti-loop: ho messo in pausa lo scambio con ${label} (${max} mie risposte nell'ultima ora senza un tuo messaggio). Riparto appena mi scrivi qualcosa in chat.` });
+      }
       return;
     }
-    this.kick();
+    this.kick("grok");
   }
 
-  kick() {
+  /**
+   * Schedule a run. What started it matters (Davide, 26 Nov 2026): the hourly cap only limits runs started by the
+   * Groks (the loop risk); Davide's own messages and decision answers are never capped. Decision answers wait
+   * DECISION_DEBOUNCE_MS so a burst of clicks becomes one run that applies them all.
+   */
+  kick(trigger: "davide" | "decision" | "grok" = "davide") {
     if (!this.state.enabled || this.state.paused) return;
+    // Davide's trigger wins over a Grok's for the next run (it isn't capped).
+    if (this.nextTrigger !== "davide" && this.nextTrigger !== "decision") this.nextTrigger = trigger;
+    else if (trigger === "davide") this.nextTrigger = "davide";
     if (this.state.running) { this.pending = true; return; }
     if (this.timer) clearTimeout(this.timer);
-    // Small debounce: several quick messages from Davide → one run.
-    this.timer = setTimeout(() => void this.run(), 1500);
+    this.timer = setTimeout(() => void this.run(), trigger === "decision" ? DECISION_DEBOUNCE_MS : 1500);
   }
 
   async run(): Promise<void> {
     this.timer = null;
+    const trigger = this.nextTrigger ?? "davide";
+    this.nextTrigger = null;
     const now = Date.now();
     this.runs = this.runs.filter((t) => now - t < 3600e3);
     this.state.runsLastHour = this.runs.length;
-    if (this.runs.length >= this.opts.maxRunsPerHour) {
-      await this.chat.post({ author: "claude", kind: "system", text: `Reached the limit of ${this.opts.maxRunsPerHour} automatic replies per hour: I'll answer next hour, or open the orchestrator session.` });
+    if (trigger === "grok" && this.runs.length >= this.opts.maxRunsPerHour) {
+      await this.chat.post({ author: "claude", kind: "system", text: `Reached the limit of ${this.opts.maxRunsPerHour} automatic replies to the Groks per hour: I'll answer them next hour. Your own messages and decisions are always answered.` });
       return;
     }
-    this.runs.push(now);
+    if (trigger === "grok") this.runs.push(now);
     this.state.runsLastHour = this.runs.length;
     this.state.running = true;
     this.state.startedAt = new Date().toISOString();
@@ -183,7 +221,7 @@ export class ClaudeRunner {
     try {
       const day = new Date().toISOString().slice(0, 10);
       const [kv] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'chat:claude_session'`);
-      const prev = kv ? JSON.parse(kv.value) as { day: string; id: string; model?: string } : null;
+      const prev = kv ? JSON.parse(kv.value) as { day: string; id: string; model?: string; at?: string; resumes?: number } : null;
       // The latest message addressed to Claude: from Davide (to Claude or everyone) or a Grok tagging @claude.
       const [latest] = await this.hub.db.query<{ text: string; meta: Record<string, unknown> | null; author: string; author_kind: string }>(
         `SELECT text, meta, author, author_kind FROM chat_messages
@@ -206,12 +244,16 @@ export class ClaudeRunner {
       runId = Number(run.id);
       const prompt = PROMPT + (!latest ? "" : fromGrok
         ? `\n\nThis run was started by ${grokLabel ?? "a Grok orchestrator"} tagging you. Its message:\n"""\n${latest.text.slice(0, 1500)}\n"""\nIf it asks you something, needs a ruling, or reports a problem you can help with, answer it with chat_post(to:["${grokLabel ?? "grok2"}"]) in English, short and concrete (you may give instructions; Davide decides which account and bots get NEW work). If it only confirms or reports status and needs no answer, post nothing and end your final message with exactly NO_REPLY. Tell Davide (to:["davide"]) only if he must decide something.`
-        : `\n\nDavide's latest message — write your reply to him in the SAME language as this text:\n"""\n${latest.text.slice(0, 1500)}\n"""`);
+        : latest.meta?.decision != null
+          ? `\n\nDavide answered items in his decisions queue. Call list_decisions(status:["decided"]) and apply EVERY item asked by claude-orchestrator (not only the latest), each exactly as he chose (read his note), then close_decision(id, note) for each. Items asked by Grok bots are applied by them: skip those. Finish with ONE short chat_post to Davide (in Italian) listing what you applied, one line per D-id.`
+          : `\n\nDavide's latest message — write your reply to him in the SAME language as this text:\n"""\n${latest.text.slice(0, 1500)}\n"""`);
       // Enough tools to act on small requests (Linear, prod Dealroom, web, skills); staging Dealroom is blocked.
       const args = ["-p", prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose",
-        "--allowedTools", ...CHAT_TOOLS, "--disallowedTools", "mcp__claude_ai_DR_Internal_MCP"];
-      // Resume today's conversation only with the same model; a model switch starts a fresh session.
-      if (prev?.day === day && (prev.model ?? this.opts.model) === model) args.push("--resume", prev.id);
+        "--max-turns", String(MAX_TURNS),
+        "--allowedTools", ...CHAT_TOOLS, "--disallowedTools", "mcp__claude_ai_DR_Internal_MCP", "Agent", "Task"];
+      // Resume only a recent, short conversation with the same model (cost guard above); otherwise start fresh.
+      const resume = shouldResume(prev, model);
+      if (resume) args.push("--resume", prev!.id);
       const out = await this.exec(args);
       const res = resultFromOutput(out);
       // Plan limits (5-hour / weekly) come for free with every run.
@@ -226,7 +268,7 @@ export class ClaudeRunner {
       );
       if (res.session_id) {
         await this.hub.db.query(`INSERT INTO kv (key, value) VALUES ('chat:claude_session', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-          [JSON.stringify({ day, id: res.session_id, model })]);
+          [JSON.stringify({ day, id: res.session_id, model, at: new Date().toISOString(), resumes: resume ? (prev?.resumes ?? 0) + 1 : 0 })]);
       }
       if (res.is_error) throw new Error(String(res.result ?? "Claude run failed").slice(0, 300));
       // If the session answered in its final text instead of calling chat_post, publish that text.
@@ -242,7 +284,7 @@ export class ClaudeRunner {
       this.state.running = false;
       this.state.lastRunAt = new Date().toISOString();
       this.child = null;
-      if (this.pending) { this.pending = false; this.kick(); }
+      if (this.pending) { this.pending = false; const t = this.nextTrigger ?? "davide"; this.nextTrigger = null; this.kick(t); }
     }
   }
 

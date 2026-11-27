@@ -29,7 +29,7 @@ a{color:var(--accent)}.wrap{overflow-x:auto}
 
 const NAV = [
   ["/", "Mission Control"], ["/overview", "Overview"], ["/tickets", "Tickets"], ["/claims", "Claims"], ["/usage", "Usage"],
-  ["/directives", "Directives"], ["/reviews", "Reviews"], ["/memory", "Memory"], ["/agents", "Agents"],
+  ["/directives", "Directives"], ["/reviews", "Reviews"], ["/quality", "Quality"], ["/memory", "Memory"], ["/agents", "Agents"],
 ] as const;
 
 export function Layout(props: { title: string; path: string; refresh?: number; children?: Child }) {
@@ -38,6 +38,8 @@ export function Layout(props: { title: string; path: string; refresh?: number; c
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=2" />
+        <link rel="shortcut icon" href="/favicon.ico?v=2" />
         {props.refresh ? <meta http-equiv="refresh" content={String(props.refresh)} /> : null}
         <title>{`${props.title} · Agents Hub`}</title>
         <style dangerouslySetInnerHTML={{ __html: css }} />

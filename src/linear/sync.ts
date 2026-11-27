@@ -2,6 +2,7 @@ import type { Hub } from "../core/hub.js";
 import type { LinearIssue } from "./client.js";
 import { LinearClient } from "./client.js";
 import { findBotId, isHubDirective, parseComment, type HubAction } from "./parse.js";
+import { fileDecision, closeDecision } from "../core/decisions.js";
 
 const TERMINAL = new Set(["completed", "canceled"]);
 /** Comments older than this are history: they update the hub's state but never trigger posts to Linear. */
@@ -32,7 +33,11 @@ export async function ingestIssue(hub: Hub, issue: LinearIssue) {
 
   let applied = 0;
   const errors: string[] = [];
+  // Comments the hub posted itself (directives, chat mirrors) are never parsed as bot actions.
+  const ownIds = new Set((await hub.db.query<{ comment_id: string }>(
+    `SELECT comment_id FROM own_comments WHERE comment_id = ANY($1)`, [issue.comments.map((c) => c.id)])).map((r) => r.comment_id));
   for (const c of [...issue.comments].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    if (ownIds.has(c.id)) continue;
     const parsed = parseComment(c.body, { ticket: issue.identifier, fallbackAgent });
     errors.push(...parsed.errors.map((e) => `${issue.identifier} comment ${c.id}: ${e}`));
     const actions = parsed.actions.map((a) => ({ ...a, agent: qualifiedName(a.agent, c.author_email) }) as HubAction);
@@ -143,6 +148,19 @@ async function applyAction(hub: Hub, ticket: string, a: HubAction, ref: string, 
         });
       }
       break;
+    case "decision": {
+      const r = await fileDecision(hub, { askedBy: agent.name, account: authorEmail ?? null, ticket: a.ticket ?? ticket, title: a.title, context: a.context,
+        options: a.options as any, recommended: a.recommended, links: a.links, category: a.category, priority: a.priority,
+        dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null, sourceRef: ref });
+      await hub.addEvent({ agentId: agent.id, ticket, type: "note", body: `${r.created ? "asked" : "updated"} decision D-${r.decision.id}: ${a.title}`, source: "linear", sourceRef: ref, ts: when });
+      break;
+    }
+    case "decision_done": {
+      const d = await closeDecision(hub, a.id, a.note);
+      await hub.addEvent({ agentId: agent.id, ticket, type: d ? "note" : "alert", source: "linear", sourceRef: ref, ts: when,
+        body: d ? `closed decision D-${a.id}${a.note ? `: ${a.note}` : ""}` : `decision_done for D-${a.id} ignored: not open or decided` });
+      break;
+    }
     case "remember":
       await hub.remember(agent, a.scope ?? ticket, a.key, a.value, (a.kind as any) ?? "note");
       await hub.addEvent({ agentId: agent.id, ticket, type: "note", body: `remembered ${a.key}`, source: "linear", sourceRef: ref, ts: when });

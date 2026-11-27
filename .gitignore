@@ -27,7 +27,8 @@ CLAUDE.md
 workers/
 
 # --- Dealroom-internal bot material (rules, account setup, analyses with names, ids and tickets) ---
-# Only the generic Grok protocol template and the Claude worker template are published.
+# Only the generic Grok protocol template and the Claude worker template are published; local rules for the
+# template go in orchestrator/grok-protocol-local.md (ignored, merged in by `npm run protocol`).
 orchestrator/*
 !orchestrator/grok-protocol.md
 !orchestrator/worker-CLAUDE.md

@@ -6,6 +6,8 @@ import { MEMORY_KINDS } from "../core/hub.js";
 import { connectFolder, WORKERS_ROOT } from "../core/connect.js";
 import path from "node:path";
 import type { Chat } from "../chat/chat.js";
+import { fileDecision, listDecisions, closeDecision, getDecision } from "../core/decisions.js";
+import { qualityByWeek, weeklyTotals } from "../review/quality.js";
 
 const ok = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }], isError: true });
@@ -21,6 +23,7 @@ Protocol:
 3. Every ~5 items post_update(type="checkpoint") (it also renews your claims). Post "done" with the entity keys you finished; "blocked" with why.
 4. Save what others must know with remember(): kind "warning" for traps, "decision" for rulings, scope = ticket or "global".
 5. Report usage with report_usage (today's totals so far) at least twice a day and at the end of a run.
+6. Anything only Davide can decide goes to his decisions queue with ask_decision (never only in a chat or a comment).
 Keep messages short: the hub is read by other agents with token budgets.`;
 
 /** Build an MCP server bound to one authenticated agent (stateless: one per HTTP request). */
@@ -162,6 +165,42 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
     inputSchema: { id: z.number().int().positive(), note: z.string().max(500).optional() },
   }, async ({ id, note }) => ok({ acked: await hub.ackDirective(agent, id, note) }));
 
+  server.registerTool("ask_decision", {
+    description: "Put a question in Davide's decisions queue (Mission Control): use it for everything only Davide can decide (routing, new work, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases). One question per item, 2-5 concrete options, your recommendation, short context with evidence links. His answer comes back to you in the hub chat; after applying it call close_decision.",
+    inputSchema: {
+      title: z.string().min(5).max(200).describe("The question, short (e.g. 'Merge e2e_3 into testerarmy_yc_x26?')"),
+      context: z.string().max(4000).optional().describe("What happened, the evidence, what each option means (a few lines, plain text)"),
+      options: z.array(z.object({ key: z.string().min(1).max(20), label: z.string().min(1).max(200), detail: z.string().max(400).optional() })).min(1).max(6).optional(),
+      recommended: z.string().max(20).optional().describe("Key of the option you recommend"),
+      ticket: ticketId.optional(),
+      links: z.array(z.object({ label: z.string().max(80), url: z.string().url() })).max(8).optional(),
+      category: z.enum(["routing", "merge", "identity", "rule", "data", "access", "other"]).optional(),
+      priority: z.enum(["high", "normal", "low"]).optional(),
+      dedupe_key: z.string().max(120).optional().describe("Same key = update the open item instead of asking twice"),
+    },
+  }, async (a) => {
+    const r = await fileDecision(hub, { askedBy: agent.name, account: null, ticket: a.ticket, title: a.title, context: a.context, options: a.options,
+      recommended: a.recommended, links: a.links, category: a.category, priority: a.priority, dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null });
+    return ok({ id: r.decision.id, created: r.created, status: r.decision.status });
+  });
+
+  server.registerTool("close_decision", {
+    description: "Mark a decision of Davide as applied (after you carried it out). Note = what was done (ids, links).",
+    inputSchema: { id: z.number().int().positive(), note: z.string().max(1000).optional() },
+  }, async ({ id, note }) => {
+    const d = await getDecision(hub, id);
+    if (!d) return fail(`decision ${id} not found`);
+    if (!isOrchestrator && d.asked_by !== agent.name) return fail("only the agent that asked (or the orchestrator) closes a decision");
+    const r = await closeDecision(hub, id, note);
+    return r ? ok({ id, status: r.status }) : fail(`decision ${id} is ${d.status}`);
+  });
+
+  server.registerTool("list_decisions", {
+    description: "Davide's decisions queue. status: open (waiting for him), decided (answered, to be applied), done, dismissed.",
+    inputSchema: { status: z.array(z.enum(["open", "decided", "done", "dismissed"])).optional(), limit: z.number().int().min(1).max(200).optional() },
+    annotations: { readOnlyHint: true },
+  }, async ({ status, limit }) => ok({ decisions: await listDecisions(hub, { status, limit }) }));
+
   server.registerTool("active_tickets", {
     description: "Tickets with agent activity in the last N hours (default 24) and who is on them.",
     inputSchema: { hours: z.number().int().min(1).max(336).optional() },
@@ -256,6 +295,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
       samples: z.array(z.object({
         agent: z.string(), ticket: z.string().optional(), entity: z.string(),
         verdict: z.enum(["correct", "minor_issue", "wrong"]), note: z.string().optional(), fixed: z.boolean().optional(),
+        category: z.string().max(40).optional().describe("For minor_issue/wrong: error category, e.g. founder_missing, wrong_founder, title_or_dates, current_vs_past, duplicate_person, duplicate_company, identity, round_type, round_amount, round_investors, text_namesake, tags, hq_location, gender_tag, linkedin, other"),
       })).optional(),
       flagged: z.array(z.object({ target: z.string(), reason: z.string() })).optional(),
       tokens_used: z.number().int().min(0).optional(),
@@ -264,6 +304,12 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   }, async (r) => ok({
     review_id: await hub.recordReview({ agent, model: r.model, summary: r.summary, actions: r.actions, samples: r.samples, flagged: r.flagged, tokensUsed: r.tokens_used }),
   }));
+
+  server.registerTool("quality_report", {
+    description: "ORCHESTRATOR. Quality trend from review samples: per week (Monday) for the fleet and per bot: samples, correct, minor, wrong, fixed, error rate, recurring error categories. Use it for the weekly quality report.",
+    inputSchema: { weeks: z.number().int().min(1).max(26).optional() },
+    annotations: { readOnlyHint: true },
+  }, async ({ weeks }) => { const rows = await qualityByWeek(hub, weeks ?? 4); return ok({ fleet: weeklyTotals(rows), per_bot: rows }); });
 
   server.registerTool("list_reviews", {
     description: "ORCHESTRATOR. Previous reviews, newest first (to compare trends and avoid repeating corrections).",

@@ -52,7 +52,7 @@ const claudeExe = findClaudeExe();
 const limits = new LimitsProbe(db, { exe: claudeExe, dir: path.join(process.cwd(), "data", "probe") });
 const runner = new ClaudeRunner(hub, chat, {
   exe: claudeExe, cwd: process.cwd(), model: config.chat.model, effort: config.chat.effort,
-  maxRunsPerHour: config.chat.maxRunsPerHour, timeoutMs: config.chat.timeoutMs,
+  maxRunsPerHour: config.chat.maxRunsPerHour, maxGrokRepliesPerHour: config.chat.maxGrokRepliesPerHour, timeoutMs: config.chat.timeoutMs,
 });
 chat.onMessage = (m) => runner.notify(m);
 const checker = new DeliveryChecker(hub, { exe: claudeExe, cwd: process.cwd(), myAccounts: config.myAccounts, ...config.deliveryChecks });

@@ -7,6 +7,7 @@ import { loadLimits, type LimitsProbe } from "../usage/claude-limits.js";
 import { getGrokReplySettings } from "../chat/pause.js";
 import type { DeliveryChecker } from "../review/delivery-check.js";
 import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
+import { listDecisions, needsHumanTickets } from "../core/decisions.js";
 
 /** "Founders Bot 1 (owner: Davide Corbo)" → "Founders Bot 1"; fallback: prettified Bot ID. */
 export function displayName(label: string, descriptions: Record<string, string>): string {
@@ -127,6 +128,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
     models: CHAT_MODELS,
     efforts: CHAT_EFFORTS,
     alerts: (await hub.feed({ types: ["alert"], scope: "mine", limit: 5 })).map((e) => ({ ts: e.ts, text: e.body })),
+    decisions: await decisionsLive(hub, channels, descriptions),
   };
 }
 
@@ -228,4 +230,23 @@ async function grokUsagePanel(hub: Hub, account: string, latest: any, descriptio
       };
     })(),
   };
+}
+
+/** Davide's decisions queue for Mission Control: open items, answered ones still being applied, recently closed. */
+async function decisionsLive(hub: Hub, channels: { account: string; label: string }[], descriptions: Record<string, string>) {
+  const who = (askedBy: string, account: string | null) => {
+    const label = askedBy.split("@")[0];
+    const grok = channels.find((c) => c.account === account)?.label ?? null;
+    if (label === "claude-orchestrator" || askedBy === "claude") return { kind: "claude", name: "Claude", grok: null };
+    if (label.startsWith("claude-")) return { kind: "claude", name: label, grok: null };
+    return { kind: "grok", name: label === "grok-davide" ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
+  };
+  const shape = (d: Awaited<ReturnType<typeof listDecisions>>[number]) => ({ ...d, who: who(d.asked_by, d.account) });
+  const [open, decided, closed, needs] = await Promise.all([
+    listDecisions(hub, { status: ["open"], limit: 100 }),
+    listDecisions(hub, { status: ["decided"], limit: 50 }),
+    listDecisions(hub, { status: ["done", "dismissed"], limit: 20, sinceHours: 48 }),
+    needsHumanTickets(hub, hub.myAccounts),
+  ]);
+  return { open: open.map(shape), decided: decided.map(shape), closed: closed.map(shape), needs_human: needs };
 }

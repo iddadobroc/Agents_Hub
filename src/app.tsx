@@ -14,6 +14,9 @@ import type { LimitsProbe } from "./usage/claude-limits.js";
 import type { DeliveryChecker } from "./review/delivery-check.js";
 import { onDemandState, setOnDemandSettings, resumeAfterStop, checkOnDemand, type OnDemandSettings } from "./core/ondemand.js";
 import { Layout, fmt, fmtUsd, ago, BudgetBar } from "./web/layout.js";
+import { listDecisions, decide, dismiss } from "./core/decisions.js";
+import { qualityByWeek, weeklyTotals } from "./review/quality.js";
+import { readFileSync } from "node:fs";
 
 export interface AppDeps {
   hub: Hub;
@@ -37,6 +40,19 @@ const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 export function createApp(deps: AppDeps) {
   const { hub } = deps;
   const app = new Hono();
+
+  // Browser tab icon: the same Agents Hub icon as the desktop shortcut.
+  let favicon: Buffer | null = null;
+  try { favicon = readFileSync(new URL("../assets/agents-hub.ico", import.meta.url)); } catch { /* no icon file */ }
+  app.get("/favicon.ico", (c) => favicon
+    ? c.body(new Uint8Array(favicon), 200, { "content-type": "image/x-icon", "cache-control": "public, max-age=86400" })
+    : c.notFound());
+  // PNG version under a versioned URL: browsers that cached "no icon" for /favicon.ico fetch this one.
+  let faviconPng: Buffer | null = null;
+  try { faviconPng = readFileSync(new URL("../assets/agents-hub.png", import.meta.url)); } catch { /* no icon file */ }
+  app.get("/favicon.png", (c) => faviconPng
+    ? c.body(new Uint8Array(faviconPng), 200, { "content-type": "image/png", "cache-control": "public, max-age=86400" })
+    : c.notFound());
 
   // Local-only: refuse anything not addressed to this machine (also blocks DNS-rebinding from web pages).
   app.use("*", async (c, next) => {
@@ -99,6 +115,24 @@ export function createApp(deps: AppDeps) {
     } catch (e) {
       return c.json({ error: (e as Error).message }, 400);
     }
+  });
+
+  // Decisions queue: Davide answers from Mission Control; the answer goes back to whoever asked.
+  app.get("/api/decisions", async (c) => {
+    const status = (c.req.query("status") ?? "open").split(",").filter(Boolean);
+    return c.json({ decisions: await listDecisions(hub, { status }) });
+  });
+  app.post("/api/decisions/:id/decide", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    try {
+      const d = await decide(hub, deps.chat, Number(c.req.param("id")), String(body.option ?? ""), body.note ? String(body.note) : null, { notify: body.notify !== false });
+      return c.json({ ok: true, decision: d });
+    } catch (e) { return c.json({ error: (e as Error).message }, 400); }
+  });
+  app.post("/api/decisions/:id/dismiss", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    try { return c.json({ ok: true, decision: await dismiss(hub, deps.chat, Number(c.req.param("id")), body.note ? String(body.note) : null) }); }
+    catch (e) { return c.json({ error: (e as Error).message }, 400); }
   });
 
   app.post("/api/ondemand", async (c) => {
@@ -414,6 +448,31 @@ export function createApp(deps: AppDeps) {
   });
 
   // ───────────── Reviews ─────────────
+  app.get("/quality", async (c) => {
+    const rows = await qualityByWeek(hub, 8);
+    const totals = weeklyTotals(rows);
+    const pct = (n: number) => `${n}%`;
+    const catList = (cats: Record<string, number>) => Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ×${v}`).join(", ");
+    return c.html(
+      <Layout title="Quality" path="/quality">
+        <h1>Quality trend</h1>
+        <p class="muted">From the orchestrator's review samples, checked in production Dealroom. Error rate = minor issues + wrong over sampled items. Categories show which mistakes recur; a category that keeps coming back means its Trap or rule isn't working.</p>
+        {totals.length === 0 ? <p class="muted">No sampled reviews yet.</p> : <>
+          <h2>Fleet, per week</h2>
+          <table><tr><th>Week of</th><th>Samples</th><th>Correct</th><th>Minor</th><th>Wrong</th><th>Fixed by Claude</th><th>Error rate</th><th>Recurring categories</th></tr>
+            {totals.map((t) => <tr><td>{t.week}</td><td>{t.samples}</td><td>{t.correct}</td><td>{t.minor}</td><td class={t.wrong ? "t-alert" : ""}>{t.wrong}</td><td>{t.fixed}</td>
+              <td class={t.error_rate >= 20 ? "t-alert" : t.error_rate <= 5 ? "t-done" : ""}>{pct(t.error_rate)}</td><td>{catList(t.categories) || "—"}</td></tr>)}
+          </table>
+          <h2>Per bot</h2>
+          <table><tr><th>Week of</th><th>Bot</th><th>Samples</th><th>Correct</th><th>Minor</th><th>Wrong</th><th>Error rate</th><th>Categories</th></tr>
+            {rows.map((r) => <tr><td>{r.week}</td><td>{r.agent}</td><td>{r.samples}</td><td>{r.correct}</td><td>{r.minor}</td><td class={r.wrong ? "t-alert" : ""}>{r.wrong}</td>
+              <td class={r.error_rate >= 20 ? "t-alert" : r.error_rate <= 5 ? "t-done" : ""}>{pct(r.error_rate)}</td><td>{catList(r.categories) || "—"}</td></tr>)}
+          </table>
+        </>}
+      </Layout>,
+    );
+  });
+
   app.get("/reviews", async (c) => {
     const rows = await hub.listReviews(30);
     return c.html(

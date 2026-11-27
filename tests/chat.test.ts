@@ -232,7 +232,7 @@ describe("Claude runner", () => {
   it("reads @claude after a Bot ID line, caps Claude-Grok exchanges without Davide, and stays silent while paused", async () => {
     const { setClaudePaused } = await import("../src/chat/pause.js");
     let kicks = 0;
-    const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 50, timeoutMs: 10_000, exec: async () => "{}" });
+    const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 50, maxGrokRepliesPerHour: 4, timeoutMs: 10_000, exec: async () => "{}" });
     runner.kick = () => { kicks++; };
     chat.onMessage = (m) => runner.notify(m);
     await ingestIssue(hub, channelIssue("BOT-1002", [
@@ -248,7 +248,10 @@ describe("Claude runner", () => {
     await chat.post({ author: A2, kind: "grok", text: "@claude again", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50));
     expect(kicks).toBe(1);
-    expect((await chat.list()).some((m) => m.author_kind === "system" && /paused the exchange/.test(m.text))).toBe(true);
+    const notes = (await chat.list()).filter((m) => /^Anti-loop:/.test(m.text));
+    expect(notes).toHaveLength(1); // Davide is told once, in the chat
+    expect(notes[0]).toMatchObject({ author: "claude", recipients: ["davide"] });
+    expect(notes[0].text).toContain("4 mie risposte");
     // Davide writes (to Grok2) → the counter restarts.
     await chat.post({ author: "davide", kind: "human", text: "go on", recipients: [A2] });
     await chat.post({ author: A2, kind: "grok", text: "@claude question", recipients: ["claude"] });
@@ -421,3 +424,37 @@ describe("chat_post", () => {
   });
 });
 
+
+describe("cost guard", () => {
+  it("resumes only a recent session with the same model, at most 3 times in a row", async () => {
+    const { shouldResume } = await import("../src/chat/runner.js");
+    const now = Date.parse("2026-11-25T16:00:00Z");
+    const at = (minAgo: number) => new Date(now - minAgo * 60e3).toISOString();
+    expect(shouldResume({ id: "s", model: "m", at: at(5), resumes: 0 }, "m", now)).toBe(true);
+    expect(shouldResume({ id: "s", model: "m", at: at(25), resumes: 0 }, "m", now)).toBe(false); // too old: fresh session
+    expect(shouldResume({ id: "s", model: "m", at: at(5), resumes: 3 }, "m", now)).toBe(false); // long chain: fresh session
+    expect(shouldResume({ id: "s", model: "other", at: at(5) }, "m", now)).toBe(false);
+    expect(shouldResume(null, "m", now)).toBe(false);
+  });
+});
+
+describe("run cap and decision batching", () => {
+  it("never caps Davide's own runs, caps Grok-started runs, and turns decision answers into one batched run", async () => {
+    const calls: string[][] = [];
+    const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "m", maxRunsPerHour: 2, timeoutMs: 10_000,
+      exec: async (args) => { calls.push(args); return JSON.stringify({ result: "NO_REPLY", session_id: "s" + calls.length, is_error: false }); } });
+    // Davide's messages: 3 runs with a cap of 2, all answered.
+    for (let i = 0; i < 3; i++) { await chat.post({ author: "davide", kind: "human", text: "hi " + i, recipients: ["claude"] }); runner.kick("davide"); await runner.run(); }
+    expect(calls).toHaveLength(3);
+    // Grok-started runs: the 3rd is refused.
+    for (let i = 0; i < 3; i++) { runner.kick("grok"); await runner.run(); }
+    expect(calls).toHaveLength(5);
+    expect((await chat.list()).some((m) => /automatic replies to the Groks per hour/.test(m.text))).toBe(true);
+    // A decision answer: the run is told to apply every decided item, not just the latest.
+    await chat.post({ author: "davide", kind: "human", text: "Decision D-1 … → Merge", recipients: ["claude"], meta: { decision: 1 } });
+    runner.kick("decision"); await runner.run();
+    const prompt = calls.at(-1)![calls.at(-1)!.indexOf("-p") + 1];
+    expect(prompt).toContain('list_decisions(status:["decided"])');
+    expect(prompt).toContain("apply EVERY item");
+  });
+});

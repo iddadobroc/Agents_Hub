@@ -120,3 +120,21 @@ account 2, davide-2). The hub reads only your own channel ticket ({{CHANNEL}}); 
 7. **Not chat.** HUB DIRECTIVE comments (instructions to bots, on their tickets) and usage blocks are not chat
    messages: don't answer them in the chat; the bot acks a directive with an `ack` block on its ticket.
 8. **Language and length:** English, short (≤ 10 lines); details go in the ticket, the chat links to it.
+
+## 9. Decisions for Davide: one queue (Davide, 25 Nov 2026)
+Everything only Davide can decide goes into his **decisions queue** in Mission Control, from every bot and orchestrator:
+routing and new work, and the cases your ticket rules hand to a human. Never ask him only in the chat or in a ticket
+comment. Post this block in a comment on the ticket concerned (first line with your Bot ID as always):
+
+```hub
+{"type":"decision","title":"Merge company_a into company_b?","context":"company_b is the renamed company_a (same HQ and product). company_a has no website or LinkedIn, so the match is not certain under the rule.","options":[{"key":"merge","label":"Merge company_a into company_b","detail":"move data, log ids, delete company_a"},{"key":"leave","label":"Leave it"}],"recommended":"merge","category":"merge","links":[{"label":"company_a","url":"https://example.com/companies/company_a"}],"dedupe_key":"company_a-company_b"}
+```
+
+- `title` = one short question; `context` = 2–6 lines with the evidence; 2–5 `options` (key + label, optional
+  `detail`); `recommended` = your option key; `category` = routing | merge | identity | rule | data | access | other;
+  `priority` = "high" only when work is blocked or money is being spent; `dedupe_key` = same key → the item is
+  updated, not duplicated. JSON only, one object.
+{{LOCAL_RULES}}
+- **Davide's answer** reaches your account's orchestrator in the hub chat: `Decision D-<n> … → <option>` (+ his note).
+  The orchestrator passes it to the bot that asked; the bot applies it and closes the item with
+  `{"type":"decision_done","id":<n>,"note":"<what was done>"}` in a comment on the ticket.
