@@ -7,6 +7,7 @@ import { LinearClient } from "./linear/client.js";
 import { LinearPoller } from "./linear/sync.js";
 import { importClaudeCodeUsage } from "./usage/claude-code-local.js";
 import { Chat } from "./chat/chat.js";
+import { TicketRouter } from "./chat/assign.js";
 import { ClaudeRunner, findClaudeExe } from "./chat/runner.js";
 import { LimitsProbe } from "./usage/claude-limits.js";
 import { DeliveryChecker } from "./review/delivery-check.js";
@@ -61,6 +62,11 @@ if (cursor) {
   cursor.start(config.cursor.pollSeconds);
   console.log(`[cursor] Cloud Agents bridge on: ${config.cursor.bots.map((b) => b.label).join(", ")}`);
 }
+// Tickets Davide gives a bot in the chat get their assignee + bot label set in Linear (Davide, 2 Dec 2026).
+const router = linear
+  ? new TicketRouter(hub, linear, { teamKeys: config.linear.teamKeys, cursorBots: config.cursor.bots.map((b) => ({ id: b.id, display: b.display, label: b.label, account: b.account })) })
+  : null;
+chat.router = router;
 const claudeExe = findClaudeExe();
 const limits = new LimitsProbe(db, { exe: claudeExe, dir: path.join(process.cwd(), "data", "probe") });
 const runner = new ClaudeRunner(hub, chat, {

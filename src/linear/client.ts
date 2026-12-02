@@ -82,6 +82,40 @@ export class LinearClient {
     return data.issueLabels.nodes;
   }
 
+  /** Issue with label ids, for routing it to a bot (src/chat/assign.ts). */
+  async issueForRouting(id: string) {
+    const data: any = await this.gql(
+      `query R($id: String!) { issue(id: $id) { id identifier team { key } state { name type } assignee { email } labels { nodes { id name } } } }`,
+      { id },
+    );
+    const i = data.issue;
+    if (!i) return null;
+    return {
+      id: i.id, identifier: i.identifier, team: i.team?.key ?? null, status: i.state?.name ?? null, statusType: i.state?.type ?? null,
+      assigneeEmail: i.assignee?.email?.toLowerCase() ?? null, labels: (i.labels?.nodes ?? []) as { id: string; name: string }[],
+    };
+  }
+
+  /** Label id by name: a workspace label or one of the issue's team (a team label can't go on another team's issue). */
+  async labelId(name: string, team: string | null): Promise<string | null> {
+    const data: any = await this.gql(
+      `query L($n: String!) { issueLabels(first: 20, filter: { name: { eqIgnoreCase: $n } }) { nodes { id team { key } } } }`,
+      { n: name },
+    );
+    const nodes: { id: string; team: { key: string } | null }[] = data.issueLabels.nodes;
+    return (nodes.find((l) => l.team?.key === team) ?? nodes.find((l) => !l.team))?.id ?? null;
+  }
+
+  async userId(email: string): Promise<string | null> {
+    const data: any = await this.gql(`query U($e: String!) { users(filter: { email: { eqIgnoreCase: $e } }) { nodes { id } } }`, { e: email });
+    return data.users.nodes[0]?.id ?? null;
+  }
+
+  async updateIssue(id: string, input: { assigneeId?: string; addedLabelIds?: string[]; removedLabelIds?: string[] }) {
+    const data: any = await this.gql(`mutation U($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`, { id, input });
+    if (!data.issueUpdate?.success) throw new Error("Linear issueUpdate failed");
+  }
+
   async createComment(identifier: string, body: string): Promise<string | null> {
     const issue = await this.issue(identifier);
     if (!issue) throw new Error(`Linear issue ${identifier} not found`);

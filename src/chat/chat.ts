@@ -9,6 +9,7 @@
 import type { Hub } from "../core/hub.js";
 import { json } from "../core/util.js";
 import { isHubDirective } from "../linear/parse.js";
+import type { TicketRouter } from "./assign.js";
 
 export type Participant = "davide" | "claude" | string; // string = Grok account email
 export interface ChatMessage {
@@ -71,6 +72,9 @@ export class Chat {
 
   /** Cursor Cloud Agents transport, set when CURSOR_API_KEY is configured. */
   cursor: CursorTransport | null = null;
+
+  /** Routes the tickets Davide gives a bot in the chat (assignee + bot label in Linear, src/chat/assign.ts). */
+  router: TicketRouter | null = null;
 
   constructor(private hub: Hub, private webhookCaller: WebhookCaller = callWebhook) {}
 
@@ -141,6 +145,15 @@ export class Chat {
     );
     const msg = rows[0];
     if (!msg) return null; // duplicate (already ingested)
+    // Before delivery, so the bot already finds its label and assignee on the ticket when the message wakes it.
+    if (this.router && msg.author === "davide" && msg.author_kind === "human" && msg.source !== "linear") {
+      try {
+        const note = await this.router.fromChat(msg, await this.channels());
+        if (note) await this.post({ author: "davide", kind: "system", text: note, meta: { routing_for: msg.id } });
+      } catch (e) {
+        console.error("[chat] ticket routing failed:", (e as Error).message);
+      }
+    }
     await this.deliver(msg);
     const [fresh] = await this.hub.db.query<ChatMessage>(`SELECT * FROM chat_messages WHERE id = $1`, [msg.id]);
     this.onMessage?.(fresh);

@@ -354,6 +354,25 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
     });
   }
 
+  if (opts.chat?.router) {
+    const chat = opts.chat, router = opts.chat.router;
+    server.registerTool("assign_ticket", {
+      description: "ORCHESTRATOR. Route BOT/BOTDEV tickets to a bot in Linear: sets the assignee (the bot's account) and the bot label (its Bot ID), removing other bot labels. Only on Davide's explicit order (routing is his call). `bot` = a Bot ID such as cursor-davide-neon, cursor-davide-grok, grok-davide-founders-2, grok-davide2-enhancement. Tickets In Progress with another bot, Done or Canceled are skipped and reported. Does not message the bot: use chat_post for that.",
+      inputSchema: { tickets: z.array(z.string().regex(/^[A-Za-z]{2,10}-\d+$/)).min(1).max(30), bot: z.string().min(3) },
+    }, async ({ tickets, bot }) => {
+      const channels = await chat.channels();
+      const target = await router.targetForLabel(bot, channels);
+      if (!target) return fail(`Unknown Bot ID "${bot}" (not a Cursor bot nor a bot of a Grok orchestrator's account).`);
+      const channelTickets = channels.map((c) => c.ticket).filter((x): x is string => Boolean(x));
+      const results = [];
+      for (const t of tickets) {
+        try { results.push(await router.route(t, target, channelTickets)); }
+        catch (e) { results.push({ ticket: t, status: "skipped", detail: (e as Error).message }); }
+      }
+      return ok({ target, results });
+    });
+  }
+
   server.registerTool("list_agents", {
     description: "ORCHESTRATOR. All registered agents.",
     inputSchema: {},
