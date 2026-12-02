@@ -8,6 +8,7 @@ import { getGrokReplySettings } from "../chat/pause.js";
 import type { DeliveryChecker } from "../review/delivery-check.js";
 import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
 import { listDecisions, needsHumanTickets } from "../core/decisions.js";
+import type { CursorBridge } from "../cursor/bridge.js";
 
 /** "Founders Bot 1 (owner: Davide Corbo)" → "Founders Bot 1"; fallback: prettified Bot ID. */
 export function displayName(label: string, descriptions: Record<string, string>): string {
@@ -16,7 +17,7 @@ export function displayName(label: string, descriptions: Record<string, string>)
     const short = d.split(/\s+[·(]|\.\s/)[0].trim();
     if (short && short.length <= 40) return short;
   }
-  return label.replace(/^grok-davide-?/, "").replace(/^grok-|^claude-/, "").replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || label;
+  return label.replace(/^grok-davide2?-?/, "").replace(/^(grok|claude|cursor|gemini|gpt)-/, "").replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || label;
 }
 
 export async function labelDescriptions(hub: Hub): Promise<Record<string, string>> {
@@ -25,7 +26,7 @@ export async function labelDescriptions(hub: Hub): Promise<Record<string, string
   try { return JSON.parse(row.value); } catch { return {}; }
 }
 
-export async function buildLive(hub: Hub, chat: Chat | undefined, runner: ClaudeRunner | undefined, limitsProbe?: LimitsProbe, checker?: DeliveryChecker, onDemand?: { defaults: OnDemandSettings; accounts: string[] }) {
+export async function buildLive(hub: Hub, chat: Chat | undefined, runner: ClaudeRunner | undefined, limitsProbe?: LimitsProbe, checker?: DeliveryChecker, onDemand?: { defaults: OnDemandSettings; accounts: string[] }, cursor?: CursorBridge) {
   const [fleet, descriptions, channels, messages] = await Promise.all([
     hub.fleetStatus(24, "mine"),
     labelDescriptions(hub),
@@ -46,15 +47,29 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
      WHERE agent_id IS NOT NULL AND period_end > date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' GROUP BY agent_id`,
   );
   const itemsBy = new Map(items.map((i) => [i.agent_id, i.items]));
+  // Cursor bots: tokens and cost read from the Cloud Agents API (src/cursor/bridge.ts), today (UTC) and in the Cursor
+  // billing cycle (starts on CURSOR_CYCLE_DAY).
+  const cycleDay = Number(process.env.CURSOR_CYCLE_DAY || 1), nowD = new Date();
+  const cycleStart = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth() - (nowD.getUTCDate() >= cycleDay ? 0 : 1), cycleDay));
+  const cursorUse = await hub.db.query<{ agent_id: number; tokens_today: number; cost_today: number; cost_month: number }>(
+    `SELECT agent_id,
+       coalesce(sum(total_tokens) FILTER (WHERE period_end > date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8 AS tokens_today,
+       coalesce(sum(cost_usd) FILTER (WHERE period_end > date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 0)::float8 AS cost_today,
+       coalesce(sum(cost_usd), 0)::float8 AS cost_month
+     FROM usage WHERE source = 'cursor_api' AND agent_id IS NOT NULL AND period_end > $1 GROUP BY agent_id`, [cycleStart.toISOString()],
+  );
+  const cursorBy = new Map(cursorUse.map((c) => [c.agent_id, c]));
   const accounts = fleet.accounts as any[];
 
   const bots = (fleet.agents as any[])
-    .filter((a) => a.name !== "claude-code-local" && a.role !== "orchestrator" && !/^grok-davide@/.test(a.name))
+    .filter((a) => a.name !== "claude-code-local" && a.role !== "orchestrator" && !/^grok-davide2?@/.test(a.name))
     .map((a) => {
       const label = String(a.name).split("@")[0];
       const ev = lastBy.get(a.id);
       const ageMin = ev ? (Date.now() - new Date(ev.ts).getTime()) / 60e3 : Infinity;
-      const ch = channels.find((c) => c.account === a.account);
+      // Only Grok bots belong to a Grok account (channel, pause, quota); Cursor and other agents post as the same
+      // Linear user but are shown in their own "Other agents" group (Davide, 2 Dec).
+      const ch = a.kind === "grok" ? channels.find((c) => c.account === a.account) : undefined;
       // Working = holds a live claim, or acted in the last 20 min on a ticket that is still open.
       // A bot whose last ticket is closed (or that just posted DONE) has finished, even minutes later.
       const closed = ev && (ev.type === "done" || ["Done", "Canceled", "Duplicate"].includes(ev.status ?? ""));
@@ -67,11 +82,13 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       if (ch && !ch.deliver && state !== "working") state = "account_paused";
       return {
         name: a.name, label, display: displayName(label, descriptions), kind: a.kind, account: a.account,
-        account_label: ch?.label ?? (a.account ? String(a.account).split("@")[0] : "Claude"),
+        account_label: ch?.label ?? (a.kind !== "grok" && a.kind !== "claude" && a.account ? "Other agents" : a.account ? String(a.account).split("@")[0] : "Claude"),
+        group: a.kind === "grok" || a.kind === "claude" ? (a.account ?? "claude") : a.kind === "other" && !a.account ? "claude" : "other",
         state, status: a.status,
         last: ev ? { ts: ev.ts, type: ev.type, text: String(ev.body).split("\n")[0].replace(/[*_`#>]/g, "").slice(0, 140), ticket: ev.ticket, title: ev.title } : null,
         items_today: itemsBy.get(a.id) ?? 0,
         share_today: a.share_pct_today,
+        cursor: cursorBy.get(a.id) ?? null,
         open_claims: a.open_claims,
       };
     })
@@ -106,7 +123,8 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       const lm = lastGrokMsg(c.account);
       const queued = messages.filter((m) => m.deliveries?.[c.account]?.status === "queued").length;
       return {
-        id: c.account, name: c.label, role: `Grok orchestrator · ${c.account.split("@")[0]}`,
+        id: c.account, name: c.label, transport: c.transport ?? "linear",
+        role: c.transport === "cursor" ? `Cursor agent · ${c.account}` : `Grok orchestrator · ${c.account.split("@")[0]}`,
         state: !c.deliver ? "paused" : !c.ticket ? "offline" : lm && Date.now() - new Date(lm.ts).getTime() < 20 * 60e3 ? "online" : "idle",
         channel_ticket: c.ticket, deliver: c.deliver, queued,
         quota: u ? { weekly_used_pct: u.weekly_used_pct, resets_at: u.resets_at, on_demand_usd: u.on_demand_usd, reported_at: u.reported_at,
@@ -120,6 +138,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
   return {
     now: new Date().toISOString(),
     orchestrators,
+    cursor: cursor ? await cursor.summary() : null,
     bots,
     chat: messages,
     runner: runner?.state ?? null,
@@ -182,7 +201,7 @@ async function grokUsagePanel(hub: Hub, account: string, latest: any, descriptio
   if (!latest) return null;
   const resets = latest.resets_at ? new Date(latest.resets_at) : null;
   const periodStart: string = latest.period_start ?? (resets ? new Date(resets.getTime() - 7 * 86400e3).toISOString().slice(0, 10) : new Date(Date.now() - 6 * 86400e3).toISOString().slice(0, 10));
-  const name = (n: string) => { const label = n.split("@")[0]; return { bot_id: label, display: label === "grok-davide" ? "Grok orchestrator" : displayName(label, descriptions) }; };
+  const name = (n: string) => { const label = n.split("@")[0]; return { bot_id: label, display: /^grok-davide2?$/.test(label) ? "Grok orchestrator" : displayName(label, descriptions) }; };
   const week = await hub.db.query<{ name: string; share: number }>(
     `SELECT a.name, s.share_pct::float8 AS share FROM bot_week_share s JOIN agents a ON a.id = s.agent_id
      WHERE lower(a.account) = $1 AND s.period_start = $2 ORDER BY s.share_pct DESC`, [account, periodStart],
@@ -239,7 +258,7 @@ async function decisionsLive(hub: Hub, channels: { account: string; label: strin
     const grok = channels.find((c) => c.account === account)?.label ?? null;
     if (label === "claude-orchestrator" || askedBy === "claude") return { kind: "claude", name: "Claude", grok: null };
     if (label.startsWith("claude-")) return { kind: "claude", name: label, grok: null };
-    return { kind: "grok", name: label === "grok-davide" ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
+    return { kind: "grok", name: /^grok-davide2?$/.test(label) ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
   };
   const shape = (d: Awaited<ReturnType<typeof listDecisions>>[number]) => ({ ...d, who: who(d.asked_by, d.account) });
   const [open, decided, closed, needs] = await Promise.all([

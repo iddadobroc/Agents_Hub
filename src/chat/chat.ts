@@ -18,11 +18,15 @@ export interface ChatMessage {
   author_kind: "human" | "claude" | "grok" | "system";
   recipients: Participant[];
   text: string;
-  deliveries: Record<string, { status: "posted" | "queued" | "failed" | "held"; comment_id?: string; at?: string; reason?: string; wake?: "ok" | "failed" | "none"; wake_error?: string }>;
+  deliveries: Record<string, { status: "posted" | "queued" | "failed" | "held"; comment_id?: string; at?: string; reason?: string; wake?: "ok" | "failed" | "none"; wake_error?: string; via?: string; agent_id?: string; run_id?: string }>;
   source: string;
   meta?: Record<string, unknown>;
 }
-export interface Channel { account: string; label: string; ticket: string | null; deliver: boolean }
+/** transport "linear" = Grok orchestrator on a channel ticket; "cursor" = Cursor Cloud Agent (account = its Bot ID). */
+export interface Channel { account: string; label: string; ticket: string | null; deliver: boolean; transport?: string }
+export type Delivery = ChatMessage["deliveries"][string];
+/** Sends a chat message to a Cursor bot (src/cursor/bridge.ts). */
+export interface CursorTransport { deliver(msg: ChatMessage, ch: Channel, from: string, to: string): Promise<Delivery> }
 
 /**
  * Webhook of a Grok orchestrator routine. Grok routines don't start on Linear comments, so after posting a chat
@@ -51,6 +55,9 @@ export const callWebhook: WebhookCaller = async (wh, payload) => {
   }
 };
 
+/** "Grok 4.7" → "grok47": how a label with spaces or dots is @mentioned. */
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, "");
+
 const MIRROR_RE = /^\s*\*\*HUB CHAT #\d+\*\*/;
 
 export class Chat {
@@ -62,20 +69,23 @@ export class Chat {
   /** Pause between posting the Linear comment and waking the routine, so the routine surely sees the comment. */
   wakeDelayMs = 3000;
 
+  /** Cursor Cloud Agents transport, set when CURSOR_API_KEY is configured. */
+  cursor: CursorTransport | null = null;
+
   constructor(private hub: Hub, private webhookCaller: WebhookCaller = callWebhook) {}
 
   // ───────────── channels ─────────────
 
   async channels(): Promise<Channel[]> {
-    return this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver FROM chat_channels ORDER BY label`);
+    return this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver, transport FROM chat_channels ORDER BY transport DESC, label`);
   }
 
-  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean }) {
+  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean; transport?: "linear" | "cursor" }) {
     await this.hub.db.query(
-      `INSERT INTO chat_channels (account, label, ticket, deliver) VALUES ($1,$2,$3,COALESCE($4,true))
+      `INSERT INTO chat_channels (account, label, ticket, deliver, transport) VALUES ($1,$2,$3,COALESCE($4,true),COALESCE($5,'linear'))
        ON CONFLICT (account) DO UPDATE SET label = EXCLUDED.label, ticket = COALESCE(EXCLUDED.ticket, chat_channels.ticket),
-         deliver = COALESCE($4, chat_channels.deliver)`,
-      [c.account.toLowerCase(), c.label, c.ticket?.toUpperCase() ?? null, c.deliver ?? null],
+         deliver = COALESCE($4, chat_channels.deliver), transport = COALESCE($5, chat_channels.transport)`,
+      [c.account.toLowerCase(), c.label, c.ticket?.toUpperCase() ?? null, c.deliver ?? null, c.transport ?? null],
     );
   }
 
@@ -87,7 +97,7 @@ export class Chat {
   }
 
   private async channelByTicket(ticket: string): Promise<Channel | null> {
-    const [c] = await this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver FROM chat_channels WHERE ticket = $1`, [ticket.toUpperCase()]);
+    const [c] = await this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver, transport FROM chat_channels WHERE ticket = $1`, [ticket.toUpperCase()]);
     return c ?? null;
   }
 
@@ -108,7 +118,7 @@ export class Chat {
       const t = raw.trim().toLowerCase().replace(/^@/, "");
       if (t === "all" || t === "everyone" || t === "tutti") return [];
       if (t === "claude" || t === "davide") { out.add(t); continue; }
-      const ch = channels.find((c) => c.label.toLowerCase() === t || c.account === t || c.account.split("@")[0] === t);
+      const ch = channels.find((c) => c.label.toLowerCase() === t || slug(c.label) === slug(t) || c.account === t || c.account.split("@")[0] === t);
       if (!ch) throw new Error(`Unknown chat participant "${raw}". Use: ${["claude", "davide", ...channels.map((c) => c.label)].join(", ")}, all`);
       out.add(ch.account);
     }
@@ -143,7 +153,8 @@ export class Chat {
     // A message that came from Linear is already on its channel ticket: it is never posted back, and reaches
     // another Grok only when it names it explicitly (prevents echo loops).
     if (msg.source === "linear") return channels.filter((c) => msg.recipients.includes(c.account) && c.account !== msg.author);
-    const targets = msg.recipients.length ? channels.filter((c) => msg.recipients.includes(c.account)) : channels;
+    // Cursor bots only get messages that name them: an "everyone" message would start a paid agent run for nothing.
+    const targets = msg.recipients.length ? channels.filter((c) => msg.recipients.includes(c.account)) : channels.filter((c) => c.transport !== "cursor");
     // A Grok's message reaches the other Grok only when it names it explicitly.
     return targets.filter((c) => c.account !== msg.author && (msg.author_kind !== "grok" || msg.recipients.includes(c.account)));
   }
@@ -155,12 +166,12 @@ export class Chat {
     const fromDavide = msg.author === "davide" && msg.author_kind === "human" && msg.source !== "linear";
     for (const ch of await this.grokTargets(msg)) {
       if (msg.meta?.hold) await this.setDelivery(msg.id, ch.account, { status: "held", reason: "goes with your next message" });
-      else if (!ch.ticket) await this.setDelivery(msg.id, ch.account, { status: "queued", reason: "no channel ticket" });
+      else if (!this.reachable(ch)) await this.setDelivery(msg.id, ch.account, { status: "queued", reason: ch.transport === "cursor" ? "Cursor API not configured" : "no channel ticket" });
       else if (!ch.deliver) await this.setDelivery(msg.id, ch.account, { status: "queued", reason: `${ch.label} paused` });
       else {
         // Davide is waking this Grok anyway: held digests go first, without a wake-up of their own.
         if (fromDavide) await this.releaseHeld(ch, channels);
-        await this.postToLinear(msg, ch, channels);
+        await this.send(msg, ch, channels);
       }
     }
   }
@@ -170,8 +181,26 @@ export class Chat {
     const held = await this.hub.db.query<ChatMessage>(
       `SELECT * FROM chat_messages WHERE deliveries->$1->>'status' = 'held' ORDER BY id`, [ch.account],
     );
-    for (const m of held) await this.postToLinear(m, ch, channels, false);
+    for (const m of held) await this.send(m, ch, channels, false);
     return held.length;
+  }
+
+  private reachable(ch: Channel): boolean {
+    return ch.transport === "cursor" ? Boolean(this.cursor) : Boolean(ch.ticket);
+  }
+
+  /** Deliver one message to one channel: Linear comment (+ webhook) for a Grok, Cloud Agents API for a Cursor bot. */
+  private async send(msg: ChatMessage, ch: Channel, channels: Channel[], wakeUp = true) {
+    if (ch.transport !== "cursor") return this.postToLinear(msg, ch, channels, wakeUp);
+    const from = await this.nameOf(msg.author, channels);
+    const to = msg.recipients.length ? (await Promise.all(msg.recipients.map((r) => this.nameOf(r, channels)))).join(", ") : "everyone";
+    let d: Delivery;
+    try {
+      d = await this.cursor!.deliver(msg, ch, from, to);
+    } catch (e) {
+      d = { status: "failed", reason: (e as Error).message.slice(0, 200) };
+    }
+    await this.setDelivery(msg.id, ch.account, d);
   }
 
   /** "Send now" on a held message: post it to its Grok(s) and wake them. */
@@ -183,9 +212,9 @@ export class Chat {
     for (const [account, d] of Object.entries(m.deliveries ?? {})) {
       if (d.status !== "held") continue;
       const ch = channels.find((c) => c.account === account);
-      if (!ch?.ticket) continue;
+      if (!ch || !this.reachable(ch)) continue;
       if (!ch.deliver) { await this.setDelivery(m.id, account, { status: "queued", reason: `${ch.label} paused` }); continue; }
-      await this.postToLinear(m, ch, channels);
+      await this.send(m, ch, channels);
       sent++;
     }
     return sent;
@@ -238,7 +267,7 @@ export class Chat {
   private async flushQueue(account: string): Promise<number> {
     const channels = await this.channels();
     const ch = channels.find((c) => c.account === account);
-    if (!ch?.ticket || !ch.deliver) return 0;
+    if (!ch || !this.reachable(ch) || !ch.deliver) return 0;
     const queued = await this.hub.db.query<ChatMessage>(
       `SELECT * FROM chat_messages WHERE deliveries->$1->>'status' IN ('queued','failed') ORDER BY id`, [account],
     );
@@ -246,7 +275,7 @@ export class Chat {
     for (const m of queued) {
       // Re-check with today's rules: system notes and Linear echoes are dropped, not delivered.
       const stillTarget = m.author_kind !== "system" && (await this.grokTargets(m)).some((c) => c.account === account);
-      if (stillTarget) { await this.postToLinear(m, ch, channels); sent++; }
+      if (stillTarget) { await this.send(m, ch, channels); sent++; }
       else await this.hub.db.query(`UPDATE chat_messages SET deliveries = deliveries - $2 WHERE id = $1`, [m.id, account]);
     }
     return sent;
@@ -291,10 +320,11 @@ export class Chat {
     return this.post({ author, kind, text, recipients, source: "linear", sourceRef: `linear:${c.id}`, ts: new Date(c.created_at) });
   }
 
-  private async parseMentions(body: string): Promise<{ recipients: Participant[]; text: string }> {
+  async parseMentions(body: string): Promise<{ recipients: Participant[]; text: string }> {
     const channels = await this.channels();
     const names: Record<string, Participant> = { claude: "claude", davide: "davide" };
-    for (const ch of channels) names[ch.label.toLowerCase()] = ch.account;
+    // "Grok 4.7" is mentioned as @grok47 (or by its Bot ID).
+    for (const ch of channels) { names[ch.account.split("@")[0]] = ch.account; names[slug(ch.label)] = ch.account; names[ch.label.toLowerCase()] = ch.account; }
     const recipients = new Set<Participant>();
     let text = body.trim();
     // Grok replies often start with a "Bot ID: grok-davide" line before the @mentions.

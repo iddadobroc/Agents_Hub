@@ -15,9 +15,12 @@ export function normEntityKeys(keys: string[] | undefined | null): string[] {
 
 export const json = (v: unknown) => JSON.stringify(v ?? null);
 
-export function guessKind(name: string): "claude" | "grok" | "other" {
+export function guessKind(name: string): "claude" | "grok" | "cursor" | "gemini" | "gpt" | "other" {
   const n = name.toLowerCase();
   if (n.startsWith("grok")) return "grok";
+  if (n.startsWith("cursor")) return "cursor";
+  if (n.startsWith("gemini")) return "gemini";
+  if (n.startsWith("gpt")) return "gpt";
   if (n.startsWith("claude")) return "claude";
   return "other";
 }

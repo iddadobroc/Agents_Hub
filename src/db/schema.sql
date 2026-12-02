@@ -235,3 +235,21 @@ CREATE TABLE IF NOT EXISTS decisions (
   source_ref    TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS decisions_status_idx ON decisions (status, created_at DESC);
+
+-- Cursor Cloud Agents (Neon, Grok 4.7: Davide, 2 Dec 2026). A chat channel can be delivered through the Cursor
+-- Cloud Agents API instead of a Linear ticket; every Cursor agent (one per batch / conversation) is tracked here.
+ALTER TABLE chat_channels ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'linear';  -- linear | cursor
+CREATE TABLE IF NOT EXISTS cursor_agents (
+  agent_id         TEXT PRIMARY KEY,                -- bc-…
+  bot              TEXT,                            -- Bot ID (cursor-davide-neon …); null = not one of the hub's bots
+  name             TEXT,
+  status           TEXT,                            -- ACTIVE | IDLE | ARCHIVED
+  url              TEXT,
+  created_at       TIMESTAMPTZ,
+  updated_at       TIMESTAMPTZ,
+  latest_run_id    TEXT,
+  reported_run_id  TEXT,                            -- last run whose final reply went to the chat
+  created_by_hub   BOOLEAN NOT NULL DEFAULT false,
+  attributed       BOOLEAN NOT NULL DEFAULT false,  -- first prompt read to find the Bot ID
+  usage_at         TIMESTAMPTZ                      -- agent updated_at when usage was last read
+);

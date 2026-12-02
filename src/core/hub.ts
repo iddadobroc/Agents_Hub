@@ -2,7 +2,9 @@ import type { Db } from "../db/client.js";
 import { config } from "../config.js";
 import { guessKind, json, newAgentToken, normEntityKeys, sha256, startOfUtcDay } from "./util.js";
 
-export type AgentKind = "claude" | "grok" | "other";
+export type AgentKind = "claude" | "grok" | "cursor" | "gemini" | "gpt" | "other";
+/** Bots that work through Linear comments (no hub token): Grok, and Cursor bots (cursor-*, gemini-*, gpt-*). */
+export const LINEAR_BOT_KINDS = new Set(["grok", "cursor", "gemini", "gpt"]);
 export type AgentStatus = "active" | "paused" | "throttled";
 
 export interface Agent {
@@ -55,6 +57,8 @@ export class Hub {
   myAccounts: string[];
   /** Set by the chat module: receives every Linear comment so channel-ticket comments become chat messages. */
   chatIngest: ((ticket: string, c: { id: string; body: string; created_at: string; author_email: string | null }) => Promise<unknown>) | null = null;
+  /** Cursor bots: a directive is also steered into the bot's running Cursor agent (src/cursor/bridge.ts). */
+  directiveForward: ((to: Agent, id: number, comment: string) => Promise<string | null>) | null = null;
 
   constructor(public db: Db, public notifier: Notifier | null = null, opts: { myAccounts?: string[] } = {}) {
     this.myAccounts = (opts.myAccounts ?? []).map((s) => s.toLowerCase());
@@ -171,6 +175,24 @@ export class Hub {
     );
     // Re-attribute usage rows that arrived before the mapping existed.
     await this.db.query(`UPDATE usage SET agent_id = $1 WHERE agent_id IS NULL AND external_actor = $2`, [agentId, externalId]);
+  }
+
+  /**
+   * Agents created by mistake from a file name in a comment ("grok-protocol.md" → "grok-protocol"): removed when they
+   * never did anything (no events, usage, claims or directives).
+   */
+  async pruneNonBots(isNotBot: (label: string) => boolean): Promise<string[]> {
+    const removed: string[] = [];
+    for (const a of await this.listAgents()) {
+      if (a.has_token || !isNotBot(String(a.name).split("@")[0])) continue;
+      const [used] = await this.db.query<{ n: number }>(
+        `SELECT ((SELECT count(*) FROM events WHERE agent_id = $1) + (SELECT count(*) FROM usage WHERE agent_id = $1)
+           + (SELECT count(*) FROM claims WHERE agent_id = $1) + (SELECT count(*) FROM directives WHERE to_agent_id = $1 OR from_agent_id = $1))::int AS n`, [a.id],
+      );
+      if (used.n > 0) continue;
+      try { await this.db.query(`DELETE FROM agents WHERE id = $1`, [a.id]); removed.push(a.name); } catch { /* referenced elsewhere: keep */ }
+    }
+    return removed;
   }
 
   async listAgents(): Promise<Agent[]> {
@@ -436,7 +458,7 @@ export class Hub {
   async recordUsage(u: {
     agentId: number | null; externalActor?: string | null; periodStart: Date; periodEnd: Date;
     input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number; costUsd?: number | null;
-    itemsDone?: number | null; ticket?: string | null; model?: string | null; source: "self_report" | "claude_code_local" | "anthropic_admin"; sourceRef?: string | null;
+    itemsDone?: number | null; ticket?: string | null; model?: string | null; source: "self_report" | "claude_code_local" | "anthropic_admin" | "cursor_api"; sourceRef?: string | null;
   }): Promise<{ inserted: boolean }> {
     const input = u.input ?? 0, output = u.output ?? 0, cr = u.cacheRead ?? 0, cw = u.cacheWrite ?? 0;
     const total = u.total ?? input + output + cr + cw;
@@ -659,10 +681,11 @@ export class Hub {
     return tickets[0] ?? null;
   }
 
-  /** Davide stopped this bot (status paused) or its whole account (its chat channel is paused). */
+  /** Davide stopped this bot (status paused) or its whole Grok account (its chat channel is paused).
+   *  Cursor/other agents post as the same Linear user but don't run on the Grok account: only their own pause counts. */
   private async stoppedByDavide(agent: Agent): Promise<boolean> {
     if (agent.status === "paused") return true;
-    if (!agent.account) return false;
+    if (!agent.account || agent.kind !== "grok") return false;
     const rows = await this.db.query(`SELECT 1 FROM chat_channels WHERE account = $1 AND deliver = false LIMIT 1`, [agent.account.toLowerCase()]);
     return rows.length > 0;
   }
@@ -718,8 +741,14 @@ export class Hub {
     const comment = renderDirectiveComment(id, to?.name ?? null, d.kind ?? "instruction",
       deliverOn && d.ticket && deliverOn !== d.ticket.toUpperCase() ? `(About ${d.ticket.toUpperCase()}.) ${d.text}` : d.text);
     const posted = deliverOn ? await this.postDirective(id, deliverOn, comment) : false;
+    let steered: string | null = null;
+    if (to && to.kind !== "grok" && LINEAR_BOT_KINDS.has(to.kind) && !stopped && this.directiveForward) {
+      try { steered = await this.directiveForward(to, id, comment); } catch (e) {
+        await this.addEvent({ agentId: null, ticket: d.ticket, type: "alert", body: `Directive #${id}: Cursor steer failed: ${(e as Error).message}`, source: "system" });
+      }
+    }
     return {
-      id, delivery, linear_posted: posted, linear_comment: comment,
+      id, delivery, linear_posted: posted, linear_comment: comment, ...(steered ? { cursor_agent: steered } : {}),
       note: delivery === "held" ? (stopped ? "Davide has stopped this bot or its account: nothing was posted. It will be delivered when the bot works again." : "No ticket to post on: pass `ticket`. Held until the bot next works.")
         : delivery === "hub" ? "Hub-connected agent: it reads this with get_directives / get_briefing." : `Posted on ${deliverOn}.`,
     };
@@ -909,7 +938,7 @@ export class Hub {
         // Same Bot ID posting from more than one account in the last 48h: label routing can't tell them apart.
         on_multiple_accounts: Object.entries((a.accounts_seen ?? {}) as Record<string, string>)
           .filter(([, t]) => Date.now() - new Date(t).getTime() < 48 * 3600e3).length > 1,
-        usage_report_stale: a.kind === "grok" && a.last_event_at && (!a.last_usage_report || Date.now() - new Date(a.last_usage_report).getTime() > 14 * 3600e3),
+        usage_report_stale: LINEAR_BOT_KINDS.has(a.kind) && a.last_event_at && (!a.last_usage_report || Date.now() - new Date(a.last_usage_report).getTime() > 14 * 3600e3),
       };
     });
     const [conflicts, blocked, unmapped] = await Promise.all([

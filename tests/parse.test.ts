@@ -34,6 +34,12 @@ describe("parseComment: existing Grok formats", () => {
     expect(done[1]).toMatchObject({ type: "release", entities: "all" });
   });
 
+  it("never takes a file or document name for a bot id", () => {
+    expect(findBotId("Read orchestrator/grok-protocol.md before starting")).toBeNull();
+    expect(findBotId("see grok-protocol and grok-chat-setup-account1")).toBeNull();
+    expect(findBotId("Protocol updated in grok-protocol.md | Bot ID: grok-davide-founders")).toBe("grok-davide-founders");
+  });
+
   it("never takes a ticket id for a bot id", () => {
     expect(findBotId("**DONE** — parks filed in BOT-13746, see BOT-21585 rules")).toBeNull();
     expect(findBotId("CHECKPOINT 2 | see BOT-21585 | Bot ID: grok-colleague")).toBe("grok-colleague");
@@ -93,6 +99,16 @@ describe("ingestIssue", () => {
     linear_id: "uuid-1", identifier: "BOT-20677", title: "Add missing founders batch 05", url: "https://linear.app/x",
     updated_at: new Date().toISOString(), description: null, status: "In Progress", status_type: "started", team: "BOT",
     assignee: "Owner One", assignee_email: "owner@example.com", parent: "BOT-13733", labels: ["grok-davide-founders-2", "add"], comments: [], ...over,
+  });
+
+  it("routes free-form comments to a Cursor bot (cursor-*) by its exclusive label", async () => {
+    const now = new Date().toISOString();
+    const comments = [{ id: "g1", body: "Checkpoint 1 - rows 1-5 done.", created_at: now, author: "owner-1", author_email: "owner-1@example.com" }];
+    await ingestIssue(hub, issue({ labels: ["cursor-davide-neon", "add"], comments }));
+    const agent = (await hub.agentByName("cursor-davide-neon@owner-1"))!;
+    expect(agent.kind).toBe("cursor");
+    expect(findBotId("**DONE** | Bot ID: cursor-davide-neon")).toBe("cursor-davide-neon");
+    expect(agent.account).toBe("owner-1@example.com");
   });
 
   it("registers the bot, records claim/checkpoint/usage once, and releases on done", async () => {

@@ -11,6 +11,8 @@ import { ClaudeRunner, findClaudeExe } from "./chat/runner.js";
 import { LimitsProbe } from "./usage/claude-limits.js";
 import { DeliveryChecker } from "./review/delivery-check.js";
 import { checkOnDemand } from "./core/ondemand.js";
+import { CursorBridge } from "./cursor/bridge.js";
+import { NOT_BOT_RE } from "./linear/parse.js";
 import net from "node:net";
 import path from "node:path";
 
@@ -36,6 +38,8 @@ await backup("startup");
 setInterval(() => void backup("every 6h"), 6 * 3600e3);
 const linear = config.linear.apiKey ? new LinearClient(config.linear.apiKey) : null;
 const hub = new Hub(db, linear ? { postComment: (ticket, body) => linear.createComment(ticket, body) } : null, { myAccounts: config.myAccounts });
+// Bots created by mistake from a file name in a comment ("grok-protocol.md"): removed if they never did anything.
+for (const n of await hub.pruneNonBots((l) => NOT_BOT_RE.test(l))) console.log(`[agents] removed non-bot ${n}`);
 
 // Chat between Davide, Claude and the Grok orchestrators (one Linear channel ticket per Grok account).
 const chat = new Chat(hub);
@@ -47,6 +51,15 @@ for (const [i, account] of config.myAccounts.entries()) {
 for (const ch of await chat.channels()) {
   const wh = config.webhooks(ch.label);
   if (wh) { chat.webhooks[ch.account] = wh; console.log(`[chat] ${ch.label} wake-up webhook configured`); }
+}
+// Cursor Cloud Agents (Neon, Grok 4.7): chat channel, replies, usage and directive steering through the API.
+const cursor = config.cursor.apiKey ? new CursorBridge(hub, chat, { ...config.cursor }) : null;
+if (cursor) {
+  await cursor.setup();
+  chat.cursor = cursor;
+  hub.directiveForward = (to, id, comment) => cursor.forwardDirective(to, id, comment);
+  cursor.start(config.cursor.pollSeconds);
+  console.log(`[cursor] Cloud Agents bridge on: ${config.cursor.bots.map((b) => b.label).join(", ")}`);
 }
 const claudeExe = findClaudeExe();
 const limits = new LimitsProbe(db, { exe: claudeExe, dir: path.join(process.cwd(), "data", "probe") });
@@ -93,6 +106,7 @@ const shutdown = async () => {
 };
 
 const app = createApp({
+  cursor: cursor ?? undefined,
   hub,
   chat,
   runner,

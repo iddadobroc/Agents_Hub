@@ -7,6 +7,23 @@ function num(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function cursorBots(): { id: string; label: string; display: string; model: string; params: Record<string, string>; usageModel: string; protocolTicket: string; account: string }[] {
+  const raw = process.env.CURSOR_BOTS;
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw) as Record<string, unknown>[];
+    const fallback = (process.env.MY_ACCOUNTS || "").split(",")[0]?.trim().toLowerCase() || "";
+    return list.map((b) => ({
+      id: String(b.id), label: String(b.label ?? b.id), display: String(b.display ?? b.label ?? b.id), model: String(b.model),
+      params: (b.params as Record<string, string>) ?? {}, usageModel: String(b.usageModel ?? b.model),
+      protocolTicket: String(b.protocolTicket ?? ""), account: String(b.account ?? fallback).toLowerCase(),
+    }));
+  } catch (e) {
+    console.error("[config] CURSOR_BOTS is not valid JSON:", (e as Error).message);
+    return [];
+  }
+}
+
 export const config = {
   port: num("PORT", 8787),
   baseUrl: process.env.HUB_BASE_URL || `http://localhost:${num("PORT", 8787)}`,
@@ -61,6 +78,29 @@ export const config = {
     const p = label.toUpperCase().replace(/[^A-Z0-9]/g, "_");
     const url = process.env[`${p}_WEBHOOK_URL`];
     return url ? { url, key: process.env[`${p}_WEBHOOK_KEY`] || undefined, auth: process.env[`${p}_WEBHOOK_AUTH`] || "bearer" } : null;
+  },
+  /** Cursor Cloud Agents (Neon, Grok 4.7): chat, replies, usage and directives through the API (src/cursor/bridge.ts). */
+  cursor: {
+    apiKey: process.env.CURSOR_API_KEY || "",
+    /** Team key with read:* scope (from a team admin): usage events of the whole user, IDE included. Optional. */
+    adminKey: process.env.CURSOR_ADMIN_API_KEY || "",
+    cycleDay: num("CURSOR_CYCLE_DAY", 1),
+    // Pool sizes (USD of included usage per cycle) until they are calibrated in Mission Control ("Calibrate %").
+    poolSizes: {
+      ...(process.env.CURSOR_POOL_OTHER_USD ? { other: num("CURSOR_POOL_OTHER_USD", 0) } : {}),
+      ...(process.env.CURSOR_POOL_CURSOR_USD ? { cursor: num("CURSOR_POOL_CURSOR_USD", 0) } : {}),
+    },
+    repoUrl: process.env.CURSOR_AGENT_REPO || "",
+    pollSeconds: num("CURSOR_POLL_SECONDS", 60),
+    followupHours: num("CURSOR_FOLLOWUP_HOURS", 12),
+    since: new Date(process.env.CURSOR_SINCE || "2026-01-01T00:00:00Z"),
+    /**
+     * The Cursor bots, as a JSON array in CURSOR_BOTS (kept in .env: names, tickets and accounts are private), e.g.
+     * [{"id":"cursor-me-neon","label":"Neon","display":"Neon Bot","model":"gemini-4-neon","params":{"reasoning_effort":"high"},
+     *   "usageModel":"gemini-4-neon-high","protocolTicket":"DEV-2","account":"me@example.com"}]
+     * `account` (the Linear user the bot posts as) defaults to the first of MY_ACCOUNTS.
+     */
+    bots: cursorBots(),
   },
   /** Default claim lifetime when an agent does not pass one. */
   defaultClaimTtlMinutes: 120,

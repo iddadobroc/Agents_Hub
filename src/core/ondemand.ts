@@ -62,10 +62,11 @@ export async function onDemandState(hub: Hub, defaults: OnDemandSettings): Promi
   return { settings, cycle, total_usd: total, per_account: per, level, stopped_at: stoppedAt, stale_accounts: stale };
 }
 
-/** Grok bots to stop: Davide's grok-davide-* workers on both accounts (not the orchestrators). */
+/** Grok bots to stop: Davide's workers on both accounts (grok-davide-* on account 1, grok-davide2-* on account 2;
+ *  not the orchestrators grok-davide / grok-davide2). */
 async function davideBots(hub: Hub, accounts: string[]) {
   return hub.db.query<{ id: number; name: string; status: string }>(
-    `SELECT id, name, status FROM agents WHERE name LIKE 'grok-davide-%' AND lower(coalesce(account,'')) = ANY($1)`, [accounts],
+    `SELECT id, name, status FROM agents WHERE name ~ '^grok-davide2?-' AND lower(coalesce(account,'')) = ANY($1)`, [accounts],
   );
 }
 
@@ -87,11 +88,11 @@ export async function checkOnDemand(hub: Hub, chat: Chat | undefined, defaults: 
           text: `BUDGET STOP: on-demand spend ${money(st.total_usd)} of the ${money(limit_usd)} limit (both accounts). Post a checkpoint now and stop. Don't start anything until Davide resumes.` });
       }
     }
-    await hub.addEvent({ agentId: null, type: "alert", source: "system", body: `On-demand budget STOP: ${money(st.total_usd)} of ${money(limit_usd)} (${split}). All grok-davide bots paused.` });
+    await hub.addEvent({ agentId: null, type: "alert", source: "system", body: `On-demand budget STOP: ${money(st.total_usd)} of ${money(limit_usd)} (${split}). All grok-davide / grok-davide2 bots paused.` });
     await chat?.post({ author: "claude", kind: "claude", recipients: await chat.resolveRecipients(["grok1", "grok2"]),
       text: `BUDGET STOP (automatic, Davide's on-demand limit): combined on-demand spend is ${money(st.total_usd)} of ${money(limit_usd)} (${split}).\nAction needed: stop every bot of your account now (checkpoint, release claims), start nothing new, and don't run routines that spend quota until Davide says go.` });
     await chat?.post({ author: "claude", kind: "claude", recipients: ["davide"],
-      text: `Stop automatico: la spesa on-demand ha raggiunto ${money(st.total_usd)} su ${money(limit_usd)} (${split}). Ho messo in pausa tutti i bot grok-davide dei due account e ho detto ai Grok di fermarsi. Per ripartire: pulsante "Resume bots" in Mission Control (o alza il limite).` });
+      text: `Stop automatico: la spesa on-demand ha raggiunto ${money(st.total_usd)} su ${money(limit_usd)} (${split}). Ho messo in pausa tutti i bot grok-davide e grok-davide2 dei due account e ho detto ai Grok di fermarsi. Per ripartire: pulsante "Resume bots" in Mission Control (o alza il limite).` });
     return { ...st, level: "stopped", stopped_at: at };
   }
   if (st.level === "warn" && !(await getFlag(hub, flagKey("warned", st.cycle)))) {

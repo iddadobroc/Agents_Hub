@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Hub } from "./core/hub.js";
-import { MEMORY_KINDS } from "./core/hub.js";
+import { LINEAR_BOT_KINDS, MEMORY_KINDS } from "./core/hub.js";
 import { buildMcpServer } from "./mcp/server.js";
 import { connectFolder } from "./core/connect.js";
 import { missionHtml } from "./web/mission.js";
 import { buildLive } from "./web/live.js";
+import type { CursorBridge } from "./cursor/bridge.js";
 import type { Chat } from "./chat/chat.js";
 import type { ClaudeRunner } from "./chat/runner.js";
 import { isChatModel, isChatEffort } from "./chat/runner.js";
@@ -33,6 +34,8 @@ export interface AppDeps {
   syncNow?: () => Promise<void>;
   /** Clean stop (backup + close the database), requested by scripts\stop-hub.ps1. */
   shutdown?: () => void;
+  /** Cursor Cloud Agents bridge (Neon, Grok 4.7): pools, calibration. */
+  cursor?: CursorBridge;
 }
 
 const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
@@ -93,7 +96,7 @@ export function createApp(deps: AppDeps) {
   app.get("/", (c) => c.html(missionHtml));
   app.get("/api/live", async (c) => {
     void deps.limits?.maybeRefresh(); // background; the page shows the stored value meanwhile
-    return c.json(await buildLive(hub, deps.chat, deps.runner, deps.limits, deps.checker, deps.onDemand));
+    return c.json(await buildLive(hub, deps.chat, deps.runner, deps.limits, deps.checker, deps.onDemand, deps.cursor));
   });
   app.post("/api/claude/limits", async (c) => c.json({ limits: (await deps.limits?.maybeRefresh(true)) ?? null, error: deps.limits?.lastError ?? null }));
 
@@ -172,6 +175,17 @@ export function createApp(deps: AppDeps) {
     return c.json({ ok: true, paused });
   });
 
+  // Davide types the "% used" Cursor shows for a pool: the hub derives the pool size from the cost it sees.
+  app.post("/api/cursor/calibrate", async (c) => {
+    if (!deps.cursor) return c.json({ error: "Cursor not configured" }, 400);
+    const b = await c.req.json().catch(() => ({}));
+    const pool = b.pool === "cursor" ? "cursor" : b.pool === "other" ? "other" : null;
+    const pct = Number(String(b.pct ?? "").replace(",", ".").replace("%", ""));
+    if (!pool || !(pct > 0 && pct <= 100)) return c.json({ error: "pool (other|cursor) and pct (0-100) needed" }, 400);
+    const size = await deps.cursor.calibrate(pool, pct);
+    return size ? c.json({ ok: true, size_usd: size }) : c.json({ error: "No cost seen yet in this pool: calibrate after the bot has run." }, 400);
+  });
+
   app.post("/api/chat/:id/send", async (c) => {
     if (!deps.chat) return c.json({ error: "chat not enabled" }, 400);
     const sent = await deps.chat.sendHeld(Number(c.req.param("id")));
@@ -189,6 +203,8 @@ export function createApp(deps: AppDeps) {
     let flushed = 0;
     if (typeof body.deliver === "boolean") {
       flushed = await deps.chat.setDeliver(account, body.deliver);
+      // Pausing a Cursor agent also stops its running run at the next safe step (Davide's stop wins).
+      if (ch.transport === "cursor" && !body.deliver) await deps.cursor?.stopRunning(account).catch(() => null);
       await deps.chat.post({ author: "davide", kind: "system", text: `${ch.label} ${body.deliver ? `resumed${flushed ? `: ${flushed} queued message(s) delivered` : ""}` : "paused: messages for it will wait in the queue"}.` });
     }
     return c.json({ ok: true, flushed });
@@ -687,5 +703,5 @@ function MemoryTable(props: { rows: any[] }) {
 
 function TokenCell(props: { agent: any }) {
   const a = props.agent;
-  return <span class="muted">{a.has_token ? "token set" : a.kind === "grok" ? "via Linear" : "no token"}</span>;
+  return <span class="muted">{a.has_token ? "token set" : LINEAR_BOT_KINDS.has(a.kind) ? "via Linear" : "no token"}</span>;
 }

@@ -1,7 +1,7 @@
 import type { Hub } from "../core/hub.js";
 import type { LinearIssue } from "./client.js";
 import { LinearClient } from "./client.js";
-import { findBotId, isHubDirective, parseComment, type HubAction } from "./parse.js";
+import { BOT_LABEL_RE, findBotId, isHubDirective, parseComment, type HubAction } from "./parse.js";
 import { fileDecision, closeDecision } from "../core/decisions.js";
 
 const TERMINAL = new Set(["completed", "canceled"]);
@@ -27,8 +27,8 @@ export async function ingestIssue(hub: Hub, issue: LinearIssue) {
     url: issue.url, description: issue.description ?? undefined, updated_at: issue.updated_at,
   });
 
-  // A single exclusive grok-* label identifies the bot when a comment does not name itself.
-  const botLabels = issue.labels.filter((l) => /^(grok|claude)-/i.test(l));
+  // A single exclusive bot label (grok-*, claude-*, cursor-*, gemini-*, gpt-*) identifies the bot when a comment does not name itself.
+  const botLabels = issue.labels.filter((l) => BOT_LABEL_RE.test(l));
   const fallbackAgent = botLabels.length === 1 ? botLabels[0].toLowerCase() : null;
 
   let applied = 0;

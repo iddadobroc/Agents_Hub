@@ -26,20 +26,25 @@ export interface ParseResult {
   errors: string[];
 }
 
-const BOT_ID_RE_G = /\b((?:grok|claude|gpt|gemini)-[a-z0-9][a-z0-9._-]*[a-z0-9])\b/gi;
+const BOT_ID_RE_G = /\b((?:grok|claude|cursor|gpt|gemini)-[a-z0-9][a-z0-9._-]*[a-z0-9])\b/gi;
+/** Linear labels that route a ticket to one bot: Grok, Claude, and Cursor bots (cursor-*, the team convention; gemini-*, gpt-*). */
+export const BOT_LABEL_RE = /^(grok|claude|cursor|gemini|gpt)-/i;
 const BOT_ID_LABELLED_RE = /bot\s*id\s*[:=]\s*`?([a-z0-9][a-z0-9._-]*[a-z0-9])`?/i;
 const MARKER_RE = /^[\s*_#>]*(claim|checkpoint|done|blocked|park(?:ed)?|release|finished|complete(?:d)?)\b/i;
 
 /** Linear identifiers (BOT-123, PER-12) are never bot ids. */
 const TICKET_ID_RE = /^[a-z]+-\d+$/i;
+/** File and document names that look like Bot IDs ("grok-protocol.md", "grok-chat-setup-account1") are never bots. */
+export const NOT_BOT_RE = /(^|-)(protocol|rules|rulebook|setup|readme)(-|$|\.)|\.(md|ts|tsx|js|json|txt|ya?ml)$/i;
+const isBotId = (id: string) => !TICKET_ID_RE.test(id) && !NOT_BOT_RE.test(id);
 
 /** Pick the bot id mentioned in the head of a comment. */
 export function findBotId(text: string): string | null {
   const head = text.slice(0, 400);
   const labelled = head.match(BOT_ID_LABELLED_RE)?.[1];
-  if (labelled && !TICKET_ID_RE.test(labelled)) return labelled.toLowerCase();
+  if (labelled && isBotId(labelled)) return labelled.toLowerCase();
   for (const m of head.matchAll(BOT_ID_RE_G)) {
-    if (!TICKET_ID_RE.test(m[1])) return m[1].toLowerCase();
+    if (isBotId(m[1])) return m[1].toLowerCase();
   }
   return null;
 }
