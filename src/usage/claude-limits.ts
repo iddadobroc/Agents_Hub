@@ -8,6 +8,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import type { Db } from "../db/client.js";
+import { claudeChildEnv } from "../core/paths.js";
 
 export interface LimitWindow { used_pct: number; resets_at: string | null; status: string | null }
 export interface ClaudeLimits {
@@ -111,7 +112,7 @@ export class LimitsProbe {
   private run(args: string[]): Promise<string> {
     mkdirSync(this.opts.dir, { recursive: true });
     return new Promise((resolve, reject) => {
-      const child = spawn(this.opts.exe!, args, { cwd: this.opts.dir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(this.opts.exe!, args, { cwd: this.opts.dir, env: claudeChildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       const t = setTimeout(() => { child.kill(); reject(new Error("limits check timed out")); }, 60e3);

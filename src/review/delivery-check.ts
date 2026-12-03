@@ -10,7 +10,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Hub } from "../core/hub.js";
-import { coresignalTool } from "../core/paths.js";
+import { coresignalTool, claudeChildEnv } from "../core/paths.js";
 import { loadLimits, limitsFromStream, saveLimits } from "../usage/claude-limits.js";
 import { resultFromOutput } from "../chat/runner.js";
 import { isClaudePaused } from "../chat/pause.js";
@@ -156,7 +156,7 @@ export class DeliveryChecker {
 
   private run(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.opts.exe!, args, { cwd: this.opts.cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(this.opts.exe!, args, { cwd: this.opts.cwd, env: claudeChildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       this.child = child;
       let out = "", err = "";
       child.stdout.on("data", (d) => (out += d));

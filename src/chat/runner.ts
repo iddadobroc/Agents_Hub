@@ -12,7 +12,7 @@ import type { Hub } from "../core/hub.js";
 import type { Chat, ChatMessage } from "./chat.js";
 import { limitsFromStream, saveLimits } from "../usage/claude-limits.js";
 import { isClaudePaused, getGrokReplySettings } from "./pause.js";
-import { coresignalTool } from "../core/paths.js";
+import { coresignalTool, claudeChildEnv } from "../core/paths.js";
 
 /** Tools of the background Claude: hub, Linear, PROD Dealroom ("Dealroom Tools"), web, skills, LinkedIn lookup script. */
 export const CHAT_TOOLS = ["mcp__agents-hub", "mcp__claude_ai_Linear", "mcp__claude_ai_Dealroom_Tools", "Skill", "Read", "Glob", "Grep",
@@ -296,7 +296,7 @@ export class ClaudeRunner {
   private exec(args: string[]): Promise<string> {
     if (this.opts.exec) return this.opts.exec(args, this.opts.cwd);
     return new Promise((resolve, reject) => {
-      const child = spawn(this.opts.exe!, args, { cwd: this.opts.cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(this.opts.exe!, args, { cwd: this.opts.cwd, env: claudeChildEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       this.child = child;
       let out = "", err = "";
       child.stdout.on("data", (d) => (out += d));
