@@ -1,6 +1,6 @@
 /**
  * Register an agent and print its MCP token (once).
- *   npm run agent:create -- claude-orchestrator --role orchestrator --owner "Davide Corbo"
+ *   npm run agent:create -- claude-orchestrator --role orchestrator --owner "Your Name"
  *   npm run agent:create -- claude-founders-1 --budget 3000000
  * Stop the hub first when using the embedded database (PGlite allows one process at a time),
  * or use the Agents page of the dashboard instead.

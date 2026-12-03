@@ -21,8 +21,8 @@ describe("parseComment: existing Grok formats", () => {
 
   it("maps CLAIM to a ticket-level claim", () => {
     for (const body of [REAL.claimBold, REAL.claimTitle]) {
-      const { actions } = parseComment(body, { ticket: "BOT-20677" });
-      expect(actions).toEqual([expect.objectContaining({ type: "claim", agent: "grok-davide-founders-2", entities: ["linear:bot-20677"] })]);
+      const { actions } = parseComment(body, { ticket: "BOT-3003" });
+      expect(actions).toEqual([expect.objectContaining({ type: "claim", agent: "grok-davide-founders-2", entities: ["linear:bot-3003"] })]);
     }
   });
 
@@ -41,18 +41,18 @@ describe("parseComment: existing Grok formats", () => {
   });
 
   it("never takes a ticket id for a bot id", () => {
-    expect(findBotId("**DONE** — parks filed in BOT-13746, see BOT-21585 rules")).toBeNull();
-    expect(findBotId("CHECKPOINT 2 | see BOT-21585 | Bot ID: grok-colleague")).toBe("grok-colleague");
-    expect(findBotId("Bot ID: BOT-9700")).toBeNull();
-    expect(parseComment("**DONE** batch per BOT-21585", { ticket: "BOT-1" }).actions).toEqual([]);
+    expect(findBotId("**DONE** — parks filed in BOT-3002, see BOT-3004 rules")).toBeNull();
+    expect(findBotId("CHECKPOINT 2 | see BOT-3004 | Bot ID: grok-colleague")).toBe("grok-colleague");
+    expect(findBotId("Bot ID: BOT-3014")).toBeNull();
+    expect(parseComment("**DONE** batch per BOT-3004", { ticket: "BOT-1" }).actions).toEqual([]);
   });
 
-  it("reads markers after a 'Bot ID:' first line and alongside hub blocks (real BOT-23295 comments)", () => {
+  it("reads markers after a 'Bot ID:' first line and alongside hub blocks (real BOT-3010 comments)", () => {
     const claim = 'Bot ID: grok-davide-founders\n**CLAIM** — Bot ID: grok-davide-founders (account owner-2). Assignee verified.\n\n```hub\n{"type":"claim","entities":["dealroom:company:1207ffd3-e60e-42ce-b0ff-37c64ed73a48"]}\n```';
     const done = 'Bot ID: grok-davide-founders\n**DONE — [TEST] Abiel founders** | Bot ID: grok-davide-founders\n\nCOUNTS: founders 6\n\n```hub\n{"type":"usage","items_done":1}\n```';
-    const c = parseComment(claim, { ticket: "BOT-23295" }).actions;
+    const c = parseComment(claim, { ticket: "BOT-3010" }).actions;
     expect(c.map((a) => a.type)).toEqual(["claim"]); // the entity claim block, no extra ticket-level claim
-    const d = parseComment(done, { ticket: "BOT-23295" }).actions;
+    const d = parseComment(done, { ticket: "BOT-3010" }).actions;
     expect(d.map((a) => a.type)).toEqual(["usage", "done", "release"]); // block first: indexes stay stable
     expect(d[2]).toMatchObject({ entities: "all" });
     expect((d[1] as any).body).not.toContain("```hub");
@@ -76,7 +76,7 @@ describe("parseComment: hub blocks", () => {
       ]),
       "```",
     ].join("\n");
-    const { actions, errors } = parseComment(body, { ticket: "BOT-22289" });
+    const { actions, errors } = parseComment(body, { ticket: "BOT-3005" });
     expect(errors).toEqual([]);
     expect(actions.map((a) => a.type)).toEqual(["usage", "claim", "ack"]);
     expect(actions.every((a) => a.agent === "grok-colleague-1")).toBe(true);
@@ -96,9 +96,9 @@ describe("ingestIssue", () => {
   afterEach(async () => { await db.close(); });
 
   const issue = (over: Partial<LinearIssue> = {}): LinearIssue => ({
-    linear_id: "uuid-1", identifier: "BOT-20677", title: "Add missing founders batch 05", url: "https://linear.app/x",
+    linear_id: "uuid-1", identifier: "BOT-3003", title: "Add missing founders batch 05", url: "https://linear.app/x",
     updated_at: new Date().toISOString(), description: null, status: "In Progress", status_type: "started", team: "BOT",
-    assignee: "Owner One", assignee_email: "owner@example.com", parent: "BOT-13733", labels: ["grok-davide-founders-2", "add"], comments: [], ...over,
+    assignee: "Owner One", assignee_email: "owner@example.com", parent: "BOT-3001", labels: ["grok-davide-founders-2", "add"], comments: [], ...over,
   });
 
   it("routes free-form comments to a Cursor bot (cursor-*) by its exclusive label", async () => {
@@ -125,11 +125,11 @@ describe("ingestIssue", () => {
     expect(agent.kind).toBe("grok");
     expect(agent.account).toBe("owner-2@example.com");
     expect(await hub.tokensToday(agent.id)).toBe(5000);
-    expect((await hub.activeClaims({ ticket: "BOT-20677" }))[0].entity_key).toBe("linear:bot-20677");
+    expect((await hub.activeClaims({ ticket: "BOT-3003" }))[0].entity_key).toBe("linear:bot-3003");
 
     await ingestIssue(hub, issue({ comments: [{ id: "c4", body: REAL.done, created_at: now, author: "owner-2", author_email: "owner-2@example.com" }] }));
-    expect(await hub.activeClaims({ ticket: "BOT-20677" })).toEqual([]);
-    expect((await hub.ticket("BOT-20677")).title).toContain("founders");
+    expect(await hub.activeClaims({ ticket: "BOT-3003" })).toEqual([]);
+    expect((await hub.ticket("BOT-3003")).title).toContain("founders");
   });
 
   it("keeps same-named bots on different accounts apart and scopes fleet status to my accounts", async () => {
@@ -317,22 +317,22 @@ describe("ingestIssue", () => {
 
   it("releases every claim when the ticket is closed", async () => {
     const a = (await hub.createAgent({ name: "claude-x" })).agent;
-    await hub.claim(a, ["dealroom:company:1"], { ticket: "BOT-20677" });
+    await hub.claim(a, ["dealroom:company:1"], { ticket: "BOT-3003" });
     await ingestIssue(hub, issue({ status: "Done", status_type: "completed" }));
-    expect(await hub.activeClaims({ ticket: "BOT-20677" })).toEqual([]);
+    expect(await hub.activeClaims({ ticket: "BOT-3003" })).toEqual([]);
   });
 });
 
 describe("Grok usage reports", () => {
   const ACC = "owner-2@example.com";
   const issue = (comments: LinearIssue["comments"]): LinearIssue => ({
-    linear_id: "u1", identifier: "BOT-23188", title: "Agents Hub usage – grok-davide", url: "https://linear.app/x/issue/BOT-23188", updated_at: new Date().toISOString(),
+    linear_id: "u1", identifier: "BOT-3009", title: "Agents Hub usage – grok-davide", url: "https://linear.app/x/issue/BOT-3009", updated_at: new Date().toISOString(),
     description: null, status: "In Progress", status_type: "started", team: "BOT", assignee: "owner-2", assignee_email: ACC, parent: null, labels: [], comments,
   });
 
   it("reads Grok's key: value block (the 20 Nov 11:16 comment) with a zoned reset time and 'not shown'", () => {
     const body = "Bot ID: grok-davide\n```hub\naccount_usage:\n  account: owner-2\n  weekly_used_pct: 53.3\n  resets_at: 2026-11-25T14:08 Europe/Lisbon\n  on_demand_usd: not shown (managed by admin)\nshare_pct_today_2026-11-20:  # note\n  grok-davide-founders: 5\n```";
-    const r = parseComment(body, { ticket: "BOT-23188" });
+    const r = parseComment(body, { ticket: "BOT-3009" });
     expect(r.errors).toEqual([]);
     expect(r.actions).toEqual([{ type: "account_usage", agent: "grok-davide", weekly_used_pct: 53.3, resets_at: "2026-11-25T14:08:00.000Z",
       on_demand_usd: undefined, note: undefined, period_start: undefined, on_demand_resets_at: undefined, as_of: undefined }]);
@@ -349,7 +349,7 @@ describe("Grok usage reports", () => {
     const c = { id: "c-usage", body: block(59), created_at: "2026-11-20T11:54:00.000Z", updated_at: "2026-11-20T11:54:00.500Z", author: "owner-2", author_email: ACC };
     await ingestIssue(hub, issue([c]));
     let [u] = await hub.accountUsage();
-    expect(u).toMatchObject({ weekly_used_pct: 59, on_demand_usd: 0, period_start: "2026-11-18", ticket: "BOT-23188", comment_id: "c-usage" });
+    expect(u).toMatchObject({ weekly_used_pct: 59, on_demand_usd: 0, period_start: "2026-11-18", ticket: "BOT-3009", comment_id: "c-usage" });
     const [w] = await db.query<{ share: number; ps: string }>(`SELECT share_pct::float8 AS share, to_char(period_start,'YYYY-MM-DD') AS ps FROM bot_week_share`);
     expect(w).toEqual({ share: 21, ps: "2026-11-18" });
 

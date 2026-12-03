@@ -752,7 +752,7 @@ function dqCard(d) {
   const ctx = d.context ? '<div class="dctx' + (long && !dqOpenCtx.has(d.id) ? " clip" : "") + '">' + md(d.context) + "</div>" +
     (long ? '<button class="dmore" data-more="' + d.id + '">' + (dqOpenCtx.has(d.id) ? "Show less" : "Show more") + "</button>" : "") : "";
   const links = (d.links || []).length || d.ticket ? '<div class="dlinks">' +
-    (d.ticket ? '<a href="https://linear.app/dealroom/issue/' + esc(d.ticket) + '" target="_blank" rel="noopener">' + esc(d.ticket) + " ↗</a>" : "") +
+    (d.ticket ? (d.ticket_url ? '<a href="' + esc(d.ticket_url) + '" target="_blank" rel="noopener">' + esc(d.ticket) + " ↗</a>" : "<span>" + esc(d.ticket) + "</span>") : "") +
     (d.links || []).map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + " ↗</a>").join("") + "</div>" : "";
   const opts = '<div class="dopts">' + d.options.map((o) => '<button class="dopt' + (o.key === d.recommended ? " rec" : "") + '" data-decide="' + d.id + '" data-opt="' + esc(o.key) + '">' +
     esc(o.label) + (o.detail ? "<small>" + esc(o.detail) + "</small>" : "") + "</button>").join("") + "</div>";
@@ -789,7 +789,7 @@ function renderDecisions() {
   const closed = q.closed.length ? '<details class="dq-sub"><summary>Closed in the last 48 h (' + q.closed.length + ")</summary>" +
     q.closed.map((d) => row(d, d.status === "done" ? "✓ done" : "dismissed", d.status === "done" ? "done" : "", d.done_note ? " → " + esc(d.done_note) : "")).join("") + "</details>" : "";
   const nh = q.needs_human.length ? '<details class="dq-sub" open><summary>Linear tickets in Needs Human (' + q.needs_human.length + ")</summary>" +
-    q.needs_human.map((t) => '<div class="dq-row"><span class="st wait">Needs Human</span><span class="t"><a href="' + esc(t.url || ("https://linear.app/dealroom/issue/" + t.identifier)) + '" target="_blank" rel="noopener"><b>' + esc(t.identifier) + "</b></a> " + esc(t.title) + '</span><span class="m">' + esc(t.assignee || "") + (t.updated_at ? " · " + ago(t.updated_at) : "") + "</span></div>").join("") + "</details>" : "";
+    q.needs_human.map((t) => '<div class="dq-row"><span class="st wait">Needs Human</span><span class="t"><a href="' + esc(t.url || "#") + '" target="_blank" rel="noopener"><b>' + esc(t.identifier) + "</b></a> " + esc(t.title) + '</span><span class="m">' + esc(t.assignee || "") + (t.updated_at ? " · " + ago(t.updated_at) : "") + "</span></div>").join("") + "</details>" : "";
   el.innerHTML = head + list + decided + closed + nh;
 }
 document.getElementById("decisions").addEventListener("click", async (e) => {

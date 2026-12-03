@@ -37,6 +37,8 @@ export const config = {
     /** Fast read of the chat channel tickets only, so Grok replies appear quickly. */
     chatPollSeconds: num("LINEAR_CHAT_POLL_SECONDS", 15),
     webhookSecret: process.env.LINEAR_WEBHOOK_SECRET || "",
+    /** Workspace slug in your Linear URLs (linear.app/<slug>/issue/…), for ticket links in Mission Control. */
+    workspace: process.env.LINEAR_WORKSPACE || "",
   },
   anthropic: {
     adminKey: process.env.ANTHROPIC_ADMIN_KEY || "",

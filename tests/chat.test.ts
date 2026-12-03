@@ -30,7 +30,7 @@ const channelIssue = (identifier: string, comments: LinearIssue["comments"]): Li
 
 describe("chat delivery", () => {
   it("posts to active Grok channels and queues for a paused account until it is resumed", async () => {
-    const m = (await chat.post({ author: "davide", kind: "human", text: "Start BOT-23295 with Founders Bot 1." }))!;
+    const m = (await chat.post({ author: "davide", kind: "human", text: "Start BOT-3010 with Founders Bot 1." }))!;
     expect(posted).toHaveLength(1);
     expect(posted[0].ticket).toBe("BOT-1002");
     expect(posted[0].body).toMatch(new RegExp(`^\\*\\*HUB CHAT #${m.id}\\*\\* · Davide → everyone`));
@@ -52,7 +52,7 @@ describe("chat delivery", () => {
     expect(posted).toHaveLength(0);
     expect(wakes).toHaveLength(0);
 
-    await chat.post({ author: "davide", kind: "human", text: "Start BOT-23150.", recipients: await chat.resolveRecipients(["grok2"]) });
+    await chat.post({ author: "davide", kind: "human", text: "Start BOT-3006.", recipients: await chat.resolveRecipients(["grok2"]) });
     expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`**HUB CHAT #${digest.id}** · Claude → Grok2`, expect.stringMatching(/Davide → Grok2/)]);
     expect(wakes).toHaveLength(1); // only Davide's message wakes the Grok
   });
@@ -89,7 +89,7 @@ describe("webhook wake-ups", () => {
     c2.webhooks[A2] = { url: "https://hooks.example/grok2", key: "k", auth: "bearer" };
     c2.webhooks[A1] = { url: "https://hooks.example/grok1", key: "k" };
 
-    const m = (await c2.post({ author: "claude", kind: "claude", text: "Start BOT-23295 with grok-davide-founders now." }))!;
+    const m = (await c2.post({ author: "claude", kind: "claude", text: "Start BOT-3010 with grok-davide-founders now." }))!;
     expect(calls).toHaveLength(1); // Grok1 is paused: queued, not woken
     expect(calls[0]).toMatchObject({ url: "https://hooks.example/grok2", payload: { event: "hub_chat_message", ticket: "BOT-1002", message_id: m.id, from: "Claude" } });
     expect(m.deliveries[A2]).toMatchObject({ status: "posted", wake: "ok" });
@@ -122,19 +122,19 @@ describe("Linear → chat", () => {
     const now = new Date().toISOString();
     await ingestIssue(hub, channelIssue("BOT-1002", [
       { id: "m1", body: posted[0].body, created_at: now, author: "Owner One", author_email: A1 }, // our own mirror: skipped
-      { id: "g1", body: "@claude Founders Bot 1 started BOT-23295.", created_at: now, author: "owner-2", author_email: A2 },
+      { id: "g1", body: "@claude Founders Bot 1 started BOT-3010.", created_at: now, author: "owner-2", author_email: A2 },
       { id: "g2", body: "Status: 3 bots idle.", created_at: now, author: "owner-2", author_email: A2 },
       { id: "d1", body: "I'll check it later.", created_at: now, author: "Owner One", author_email: A1 },
     ]));
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "g1", body: "@claude Founders Bot 1 started BOT-23295.", created_at: now, author: "owner-2", author_email: A2 },
+      { id: "g1", body: "@claude Founders Bot 1 started BOT-3010.", created_at: now, author: "owner-2", author_email: A2 },
     ])); // idempotent
     const msgs = await chat.list();
     expect(msgs.map((m) => [m.author, m.author_kind])).toEqual([
       ["davide", "human"], [A2, "grok"], [A2, "grok"], ["davide", "human"],
     ]);
     expect(msgs[0].id).toBe(mine.id);
-    expect(msgs[1]).toMatchObject({ recipients: ["claude"], text: "Founders Bot 1 started BOT-23295.", author_name: "Grok2" });
+    expect(msgs[1]).toMatchObject({ recipients: ["claude"], text: "Founders Bot 1 started BOT-3010.", author_name: "Grok2" });
     // A Grok's message is not mirrored to the other Grok unless it names it.
     expect(posted.filter((p) => p.ticket === "BOT-1001")).toHaveLength(0);
     expect(msgs[1].deliveries).toEqual({});
@@ -236,7 +236,7 @@ describe("Claude runner", () => {
     runner.kick = () => { kicks++; };
     chat.onMessage = (m) => runner.notify(m);
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "g1", body: "Bot ID: grok-davide\n@claude BOT-25285 claimed. Any ruling on Feminario?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
+      { id: "g1", body: "Bot ID: grok-davide\n@claude BOT-3011 claimed. Any ruling on Example Co?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
     ]));
     const g = (await chat.list()).at(-1)!;
     expect(g).toMatchObject({ author: A2, author_kind: "grok", recipients: ["claude"] });
@@ -306,7 +306,7 @@ describe("Claude runner", () => {
 
   it("reads @mentions in the middle of a Grok message, including names chained with a slash", async () => {
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "mid1", body: "Account 2 follow-ups done. @claude / Grok1: are BOT-23154 A and B finished?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
+      { id: "mid1", body: "Account 2 follow-ups done. @claude / Grok1: are BOT-3007 A and B finished?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
       { id: "mid2", body: "Status: wrote to support@claude.ai about it.", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
     ]));
     const [a, b] = (await chat.list()).slice(-2);

@@ -31,8 +31,8 @@ const issue = (identifier: string, comments: LinearIssue["comments"]): LinearIss
 describe("decisions queue", () => {
   it("Claude asks, Davide answers with a button, Claude gets the answer and closes the item", async () => {
     const { decision: d } = await fileDecision(hub, { askedBy: "claude-orchestrator", title: "Merge e2e_3 into testerarmy?", context: "Same domain e2e.com since Nov.",
-      options: [{ key: "merge", label: "Merge" }, { key: "keep", label: "Keep both" }], recommended: "merge", ticket: "bot-26923", category: "merge" });
-    expect(d).toMatchObject({ status: "open", recommended: "merge", ticket: "BOT-26923" });
+      options: [{ key: "merge", label: "Merge" }, { key: "keep", label: "Keep both" }], recommended: "merge", ticket: "bot-3012", category: "merge" });
+    expect(d).toMatchObject({ status: "open", recommended: "merge", ticket: "BOT-3012" });
 
     const seen: any[] = [];
     chat.onMessage = (m) => { seen.push(m); };
@@ -53,19 +53,19 @@ describe("decisions queue", () => {
   it("a Grok bot asks with a hub block; the answer goes to its Grok orchestrator's channel; a decision_done block closes it", async () => {
     const block = { type: "decision", title: "Create FluentIT without a website?", context: "Only a yep.so page.",
       options: ["Create with placeholder website", "Skip it"], recommended: "a", category: "data", priority: "high" };
-    await ingestIssue(hub, issue("BOT-28359", [{ id: "q1", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify(block) + "\n```",
+    await ingestIssue(hub, issue("BOT-3013", [{ id: "q1", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify(block) + "\n```",
       created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]));
     const [d] = await listDecisions(hub);
-    expect(d).toMatchObject({ asked_by: "grok-davide-founders-2@owner", account: A1, ticket: "BOT-28359", priority: "high", recommended: "a" });
+    expect(d).toMatchObject({ asked_by: "grok-davide-founders-2@owner", account: A1, ticket: "BOT-3013", priority: "high", recommended: "a" });
     expect(d.options.map((o) => o.label)).toEqual(["Create with placeholder website", "Skip it"]);
 
     await decide(hub, chat, d.id, "a");
     expect(posted).toHaveLength(1);
     expect(posted[0].ticket).toBe("BOT-1001"); // Grok1's channel ticket wakes its orchestrator
-    expect(posted[0].body).toContain(`Decision D-${d.id} (BOT-28359)`);
+    expect(posted[0].body).toContain(`Decision D-${d.id} (BOT-3013)`);
     expect(posted[0].body).toContain('{"type":"decision_done","id":' + d.id);
 
-    await ingestIssue(hub, issue("BOT-28359", [{ id: "q2", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify({ type: "decision_done", id: d.id, note: "created fluentit" }) + "\n```",
+    await ingestIssue(hub, issue("BOT-3013", [{ id: "q2", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify({ type: "decision_done", id: d.id, note: "created fluentit" }) + "\n```",
       created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]));
     expect((await listDecisions(hub, { status: ["done"] }))[0]).toMatchObject({ id: d.id, done_note: "created fluentit" });
   });
@@ -87,11 +87,11 @@ describe("decisions queue", () => {
 
   it("is answered through the API and shown in /api/live with the asker's name and the Needs Human tickets", async () => {
     const app = createApp({ hub, chat } as any);
-    await hub.upsertTicket({ identifier: "BOT-23178", title: "Verify Vanneck Capital", status: "Needs Human", assignee: "Owner One", assignee_email: A1, labels: [] });
+    await hub.upsertTicket({ identifier: "BOT-3008", title: "Verify Example Capital", status: "Needs Human", assignee: "Owner One", assignee_email: A1, labels: [] });
     const { decision: d } = await fileDecision(hub, { askedBy: "claude-orchestrator", title: "Remove the Glasgow meetup links from USV?", options: ["Yes", "No"] });
     const live = await (await app.request("/api/live")).json();
     expect(live.decisions.open[0]).toMatchObject({ id: d.id, who: { kind: "claude", name: "Claude" } });
-    expect(live.decisions.needs_human.map((t: any) => t.identifier)).toEqual(["BOT-23178"]);
+    expect(live.decisions.needs_human.map((t: any) => t.identifier)).toEqual(["BOT-3008"]);
 
     const r = await app.request(`/api/decisions/${d.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ option: "a" }) });
     expect(r.status).toBe(200);

@@ -1,11 +1,9 @@
 # Agents Hub protocol for Grok Bots — template
 
-Ready-to-paste versions, one per Grok account:
-- account 1 (Linear user **Davide Corbo**): `grok-protocol-account1.md`
-- account 2 (Linear user **davide-2**): `grok-protocol-account2.md`
-
-They are generated from the text below with {{ACCOUNT_USER}} filled in. Edit here, then regenerate with
-`npm run protocol`.
+Ready-to-paste versions, one per Grok account, are generated from the text below with `npm run protocol`. The
+placeholders ({{ACCOUNT_USER}}, {{ACCOUNT_SHORT}}, {{CHANNEL}}, {{OWNER}}, {{TIMEZONE}}, {{GROK1_USER}}, {{GROK2_USER}})
+come from `orchestrator/grok-accounts.json`, which is local and not published (see the README). Edit here, then
+regenerate.
 
 ---
 
@@ -22,7 +20,7 @@ Another Grok account runs bots with the **same Bot IDs** as yours. A ticket is y
 - it is **assigned to {{ACCOUNT_USER}}**.
 
 Never take a ticket without your label, or assigned to another user, even if it carries your Bot ID label.
-You never choose batches yourself: Davide decides which account gets the work, and your account's orchestrator
+You never choose batches yourself: {{OWNER}} decides which account gets the work, and your account's orchestrator
 assigns it to you.
 
 ## 2. Claim
@@ -89,17 +87,17 @@ estimate or invent numbers: leave out what the view doesn't give.
 ```
 
 If the view gives no per-bot split, send only the `account_usage` line.
-**On-demand budget (Davide, 24 Nov 2026):** both accounts share ONE on-demand limit per billing cycle (default $1,000,
+**On-demand budget ({{OWNER}}, 24 Nov 2026):** both accounts share ONE on-demand limit per billing cycle (default $1,000,
 e.g. 600+400). While your weekly quota is at 100% (you are spending on-demand), post the `account_usage` block
 **every hour** with the current `on_demand_usd` (even if `weekly_used_pct` didn't move), and immediately when it grew
 by $25 or more. At 95% of the limit the hub stops all bots automatically: a **BUDGET STOP** message (chat) and pause
-directives (tickets). Then stop every bot, post checkpoints, start nothing, until Davide resumes.
-**When:** every hour 09:00–18:00 Lisbon on weekdays, only if `weekly_used_pct` moved by ≥ 1 point since your
-last post (otherwise skip), plus with every batch DONE and whenever Davide asks.
+directives (tickets). Then stop every bot, post checkpoints, start nothing, until {{OWNER}} resumes.
+**When:** every hour 09:00–18:00 {{TIMEZONE}} on weekdays, only if `weekly_used_pct` moved by ≥ 1 point since your
+last post (otherwise skip), plus with every batch DONE and whenever {{OWNER}} asks.
 
-## 8. Hub chat: how to address each other (Davide, 23 Nov 2026)
-Participants: `@davide`, `@claude`, `@grok1` (orchestrator of account 1, Davide Corbo), `@grok2` (orchestrator of
-account 2, davide-2). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
+## 8. Hub chat: how to address each other ({{OWNER}}, 23 Nov 2026)
+Participants: `@davide`, `@claude`, `@grok1` (orchestrator of account 1, {{GROK1_USER}}), `@grok2` (orchestrator of
+account 2, {{GROK2_USER}}). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
 
 1. **Address = tag at the start.** First line `Bot ID: grok-davide`, then the message starts with the tags of who must
    act or answer: `@claude`, `@grok1 @claude`, `@davide`. Always with `@` and lowercase (`@grok1`, never "Grok1:").
@@ -112,17 +110,17 @@ account 2, davide-2). The hub reads only your own channel ticket ({{CHANNEL}}); 
 4. **One clear ask.** End with the ask on its own line: `Question:` or `Action needed:`, with ticket ids
    (BOT-xxxxx) and Dealroom URLs/ids. Several unrelated asks → several short messages.
 5. **Replies.** Start with `Re #N` (the HUB CHAT number) and tag back only if you need something more. Never reply
-   just to say thanks/noted/agreed to another Grok or to Claude: that starts loops. Confirm to Davide only when he
+   just to say thanks/noted/agreed to another Grok or to Claude: that starts loops. Confirm to {{OWNER}} only when he
    asks for a confirmation.
-6. **Who decides.** Davide's orders first; Claude's instructions count as Davide's unless he said otherwise; then your
-   own judgment. New work and routing (which account, which bots) are Davide's. "Stop" from Davide stops everyone
+6. **Who decides.** {{OWNER}}'s orders first; Claude's instructions count as {{OWNER}}'s unless he said otherwise; then your
+   own judgment. New work and routing (which account, which bots) are {{OWNER}}'s. "Stop" from {{OWNER}} stops everyone
    until he says go. If two instructions conflict, ask `@davide` once and wait.
 7. **Not chat.** HUB DIRECTIVE comments (instructions to bots, on their tickets) and usage blocks are not chat
    messages: don't answer them in the chat; the bot acks a directive with an `ack` block on its ticket.
 8. **Language and length:** English, short (≤ 10 lines); details go in the ticket, the chat links to it.
 
-## 9. Decisions for Davide: one queue (Davide, 25 Nov 2026)
-Everything only Davide can decide goes into his **decisions queue** in Mission Control, from every bot and orchestrator:
+## 9. Decisions for {{OWNER}}: one queue ({{OWNER}}, 25 Nov 2026)
+Everything only {{OWNER}} can decide goes into his **decisions queue** in Mission Control, from every bot and orchestrator:
 routing and new work, and the cases your ticket rules hand to a human. Never ask him only in the chat or in a ticket
 comment. Post this block in a comment on the ticket concerned (first line with your Bot ID as always):
 
@@ -135,6 +133,6 @@ comment. Post this block in a comment on the ticket concerned (first line with y
   `priority` = "high" only when work is blocked or money is being spent; `dedupe_key` = same key → the item is
   updated, not duplicated. JSON only, one object.
 {{LOCAL_RULES}}
-- **Davide's answer** reaches your account's orchestrator in the hub chat: `Decision D-<n> … → <option>` (+ his note).
+- **{{OWNER}}'s answer** reaches your account's orchestrator in the hub chat: `Decision D-<n> … → <option>` (+ his note).
   The orchestrator passes it to the bot that asked; the bot applies it and closes the item with
   `{"type":"decision_done","id":<n>,"note":"<what was done>"}` in a comment on the ticket.

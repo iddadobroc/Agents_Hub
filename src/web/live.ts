@@ -9,6 +9,11 @@ import type { DeliveryChecker } from "../review/delivery-check.js";
 import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
 import { listDecisions, needsHumanTickets } from "../core/decisions.js";
 import type { CursorBridge } from "../cursor/bridge.js";
+import { config } from "../config.js";
+
+/** Linear link of a ticket, when LINEAR_WORKSPACE is set. */
+const issueUrl = (id: string | null | undefined) =>
+  id && config.linear.workspace ? `https://linear.app/${config.linear.workspace}/issue/${id}` : null;
 
 /** "Founders Bot 1 (owner: Davide Corbo)" → "Founders Bot 1"; fallback: prettified Bot ID. */
 export function displayName(label: string, descriptions: Record<string, string>): string {
@@ -260,12 +265,12 @@ async function decisionsLive(hub: Hub, channels: { account: string; label: strin
     if (label.startsWith("claude-")) return { kind: "claude", name: label, grok: null };
     return { kind: "grok", name: /^grok-davide2?$/.test(label) ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
   };
-  const shape = (d: Awaited<ReturnType<typeof listDecisions>>[number]) => ({ ...d, who: who(d.asked_by, d.account) });
+  const shape = (d: Awaited<ReturnType<typeof listDecisions>>[number]) => ({ ...d, who: who(d.asked_by, d.account), ticket_url: issueUrl(d.ticket) });
   const [open, decided, closed, needs] = await Promise.all([
     listDecisions(hub, { status: ["open"], limit: 100 }),
     listDecisions(hub, { status: ["decided"], limit: 50 }),
     listDecisions(hub, { status: ["done", "dismissed"], limit: 20, sinceHours: 48 }),
     needsHumanTickets(hub, hub.myAccounts),
   ]);
-  return { open: open.map(shape), decided: decided.map(shape), closed: closed.map(shape), needs_human: needs };
+  return { open: open.map(shape), decided: decided.map(shape), closed: closed.map(shape), needs_human: needs.map((t: any) => ({ ...t, url: t.url || issueUrl(t.identifier) })) };
 }
