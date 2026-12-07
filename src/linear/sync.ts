@@ -169,13 +169,69 @@ async function applyAction(hub: Hub, ticket: string, a: HubAction, ref: string, 
   return true;
 }
 
-/** Poll Linear for updated issues in the configured teams. Keeps its cursor in kv. */
+/**
+ * Reads Linear into the hub. With webhooks configured (src/linear/webhook.ts) it is the fallback: while deliveries
+ * keep arriving, the full poll only runs every `webhookFallbackSec` as a safety net and the chat fast lane pauses;
+ * after `webhookStaleSec` without a delivery (tunnel down, webhook disabled by Linear) normal polling resumes.
+ */
 export class LinearPoller {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   lastRun: { at: Date; issues: number; applied: number; error?: string } | null = null;
+  /** Last valid webhook delivery (any event). */
+  lastWebhookAt: Date | null = null;
+  /** Last webhook-triggered ingest. */
+  lastWebhookRun: { at: Date; issues: number; applied: number; error?: string } | null = null;
+  /** Full poll interval while webhooks are healthy (seconds). */
+  webhookFallbackSec = 900;
+  /** Webhooks count as healthy for this long after the last delivery (seconds; 0 = webhooks off). */
+  webhookStaleSec = 0;
+  private lastFullAt = 0;
+  /** One ingest at a time: a poll and a webhook must not apply the same comment concurrently. */
+  private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(private hub: Hub, private client: LinearClient, private teamKeys: string[], private intervalSec: number, private backfillHours = 24) {}
+  constructor(private hub: Hub, private client: LinearClient, private teamKeys: string[], private intervalSec: number, private backfillHours = 24,
+    private now: () => number = Date.now) {}
+
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** True while webhook deliveries are recent enough to rely on. */
+  webhookHealthy(): boolean {
+    return this.webhookStaleSec > 0 && this.lastWebhookAt != null && this.now() - this.lastWebhookAt.getTime() < this.webhookStaleSec * 1000;
+  }
+
+  noteWebhook(at = new Date(this.now())) {
+    this.lastWebhookAt = at;
+  }
+
+  /** "webhook" while deliveries arrive, "polling" otherwise (also when webhooks are configured but quiet). */
+  mode(): "webhook" | "polling" {
+    return this.webhookHealthy() ? "webhook" : "polling";
+  }
+
+  /** Webhook path: re-read these issues (Linear ids or identifiers) and ingest them. Issues outside the synced teams are skipped. */
+  ingestIssues(ids: string[], since: Date) {
+    return this.exclusive(async () => {
+      const at = new Date(this.now());
+      let issues = 0, applied = 0;
+      try {
+        for (const issue of await this.client.issuesWithComments(ids, since)) {
+          if (issue.team && this.teamKeys.length && !this.teamKeys.includes(issue.team)) continue;
+          issues++;
+          applied += (await ingestIssue(this.hub, issue)).applied;
+        }
+        this.lastWebhookRun = { at, issues, applied };
+      } catch (e) {
+        this.lastWebhookRun = { at, issues, applied, error: (e as Error).message };
+        throw e;
+      }
+      return { issues, applied };
+    });
+  }
 
   start() {
     void this.tick();
@@ -195,21 +251,23 @@ export class LinearPoller {
 
   /**
    * Fast lane for the chat: only the channel tickets, every few seconds, so Grok replies show up quickly.
-   * The full poll still runs every LINEAR_POLL_SECONDS for everything else.
+   * The full poll still runs every LINEAR_POLL_SECONDS for everything else. Paused while webhooks are healthy.
    */
   async tickChannels() {
-    if (this.chatRunning) return;
+    if (this.chatRunning || this.webhookHealthy()) return;
     this.chatRunning = true;
-    const startedAt = new Date();
+    const startedAt = new Date(this.now());
     try {
-      const rows = await this.hub.db.query<{ ticket: string }>(`SELECT ticket FROM chat_channels WHERE ticket IS NOT NULL`);
-      if (!rows.length) return;
-      const [cur] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'linear:chat_cursor'`);
-      const since = cur ? new Date(new Date(cur.value).getTime() - 30e3) : new Date(Date.now() - 3600e3);
-      for (const issue of await this.client.issuesWithComments(rows.map((r) => r.ticket), since)) await ingestIssue(this.hub, issue);
-      await this.hub.db.query(
-        `INSERT INTO kv (key, value) VALUES ('linear:chat_cursor', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [startedAt.toISOString()],
-      );
+      await this.exclusive(async () => {
+        const rows = await this.hub.db.query<{ ticket: string }>(`SELECT ticket FROM chat_channels WHERE ticket IS NOT NULL`);
+        if (!rows.length) return;
+        const [cur] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'linear:chat_cursor'`);
+        const since = cur ? new Date(new Date(cur.value).getTime() - 30e3) : new Date(startedAt.getTime() - 3600e3);
+        for (const issue of await this.client.issuesWithComments(rows.map((r) => r.ticket), since)) await ingestIssue(this.hub, issue);
+        await this.hub.db.query(
+          `INSERT INTO kv (key, value) VALUES ('linear:chat_cursor', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [startedAt.toISOString()],
+        );
+      });
     } catch (e) {
       console.error("[linear] channel poll failed:", (e as Error).message);
     } finally {
@@ -234,25 +292,30 @@ export class LinearPoller {
     }
   }
 
-  async tick() {
+  /** Full poll. Timer ticks are skipped while webhooks are healthy and the last full poll is recent; `force` (Sync now) always runs. */
+  async tick(force = false) {
     if (this.running) return;
+    if (!force && this.webhookHealthy() && this.now() - this.lastFullAt < this.webhookFallbackSec * 1000) return;
     this.running = true;
-    const startedAt = new Date();
+    const startedAt = new Date(this.now());
+    this.lastFullAt = startedAt.getTime();
     await this.refreshLabels();
     try {
-      const [row] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'linear:cursor'`);
-      // First run looks back LINEAR_BACKFILL_HOURS (default 24h); afterwards overlap by 2 minutes to tolerate clock skew (ingest is idempotent).
-      const since = row ? new Date(new Date(row.value).getTime() - 120e3) : new Date(Date.now() - this.backfillHours * 3600e3);
-      let issues = 0, applied = 0;
-      for await (const issue of this.client.updatedIssues(this.teamKeys, since)) {
-        issues++;
-        applied += (await ingestIssue(this.hub, issue)).applied;
-      }
-      await this.hub.db.query(
-        `INSERT INTO kv (key, value) VALUES ('linear:cursor', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-        [startedAt.toISOString()],
-      );
-      this.lastRun = { at: startedAt, issues, applied };
+      await this.exclusive(async () => {
+        const [row] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'linear:cursor'`);
+        // First run looks back LINEAR_BACKFILL_HOURS (default 24h); afterwards overlap by 2 minutes to tolerate clock skew (ingest is idempotent).
+        const since = row ? new Date(new Date(row.value).getTime() - 120e3) : new Date(startedAt.getTime() - this.backfillHours * 3600e3);
+        let issues = 0, applied = 0;
+        for await (const issue of this.client.updatedIssues(this.teamKeys, since)) {
+          issues++;
+          applied += (await ingestIssue(this.hub, issue)).applied;
+        }
+        await this.hub.db.query(
+          `INSERT INTO kv (key, value) VALUES ('linear:cursor', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [startedAt.toISOString()],
+        );
+        this.lastRun = { at: startedAt, issues, applied };
+      });
     } catch (err) {
       this.lastRun = { at: startedAt, issues: 0, applied: 0, error: (err as Error).message };
       console.error("[linear] poll failed:", (err as Error).message);

@@ -5,6 +5,7 @@ import { Hub } from "./core/hub.js";
 import { createApp } from "./app.js";
 import { LinearClient } from "./linear/client.js";
 import { LinearPoller } from "./linear/sync.js";
+import { LinearWebhookReceiver } from "./linear/webhook.js";
 import { importClaudeCodeUsage } from "./usage/claude-code-local.js";
 import { Chat } from "./chat/chat.js";
 import { TicketRouter } from "./chat/assign.js";
@@ -79,7 +80,15 @@ await checker.start();
 console.log(`[review] delivery checks ${checker.state.enabled ? "on (Opus 5.5)" : "off"}`);
 
 const poller = linear ? new LinearPoller(hub, linear, config.linear.teamKeys, config.linear.pollSeconds, config.linearBackfillHours) : null;
-if (poller) poller.chatPollSec = config.linear.chatPollSeconds;
+if (poller) {
+  poller.chatPollSec = config.linear.chatPollSeconds;
+  if (config.linear.webhookSecret) {
+    poller.webhookFallbackSec = config.linear.webhookFallbackPollSeconds;
+    poller.webhookStaleSec = config.linear.webhookStaleMinutes * 60;
+  }
+}
+// Linear webhooks: deliveries nudge an immediate re-read of the issue; polling stays as the fallback.
+const linearWebhook = poller && config.linear.webhookSecret ? new LinearWebhookReceiver(poller, { secret: config.linear.webhookSecret }) : null;
 poller?.start();
 
 // Local Claude Code usage: import now and every 10 minutes. Budget sweep every 5 minutes (lifts throttles at UTC midnight).
@@ -104,6 +113,7 @@ const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   poller?.stop();
+  linearWebhook?.stop();
   runner.stop();
   checker.stop();
   await backup("shutdown");
@@ -120,8 +130,14 @@ const app = createApp({
   checker,
   onDemand: { defaults: config.onDemand, accounts: config.myAccounts },
   baseUrl: config.baseUrl,
-  linearStatus: () => ({ enabled: Boolean(poller), lastRun: poller?.lastRun ?? null }),
-  syncNow: async () => { await poller?.tick(); },
+  linearStatus: () => ({
+    enabled: Boolean(poller), lastRun: poller?.lastRun ?? null,
+    webhook: poller && linearWebhook
+      ? { mode: poller.mode(), lastAt: poller.lastWebhookAt, lastRun: poller.lastWebhookRun, rejected: linearWebhook.stats.rejected }
+      : undefined,
+  }),
+  linearWebhook: linearWebhook ?? undefined,
+  syncNow: async () => { await poller?.tick(true); },
   shutdown: () => { setTimeout(() => void shutdown(), 100); },
 });
 
@@ -129,6 +145,7 @@ const app = createApp({
 serve({ fetch: app.fetch, port: config.port, hostname: "127.0.0.1" }, (info) => {
   console.log(`Agents Hub on http://localhost:${info.port}  (MCP: http://localhost:${info.port}/mcp)`);
   console.log(`Linear sync: ${poller ? `on (${config.linear.teamKeys.join(", ")}, every ${config.linear.pollSeconds}s)` : "off — set LINEAR_API_KEY in .env"}`);
+  if (linearWebhook) console.log(`Linear webhooks: POST /webhooks/linear (polling every ${config.linear.webhookFallbackPollSeconds}s while deliveries arrive)`);
 });
 
 process.on("SIGINT", () => void shutdown());

@@ -36,7 +36,12 @@ export const config = {
     pollSeconds: num("LINEAR_POLL_SECONDS", 120),
     /** Fast read of the chat channel tickets only, so Grok replies appear quickly. */
     chatPollSeconds: num("LINEAR_CHAT_POLL_SECONDS", 15),
+    /** Signing secret of the Linear webhook pointing at <public URL>/webhooks/linear. Set = webhooks on, polling becomes the fallback. */
     webhookSecret: process.env.LINEAR_WEBHOOK_SECRET || "",
+    /** Full poll interval while webhooks are arriving (safety net for missed deliveries). */
+    webhookFallbackPollSeconds: num("LINEAR_WEBHOOK_FALLBACK_POLL_SECONDS", 900),
+    /** Without a delivery for this long, normal polling (and the chat fast lane) resumes. */
+    webhookStaleMinutes: num("LINEAR_WEBHOOK_STALE_MINUTES", 30),
     /** Workspace slug in your Linear URLs (linear.app/<slug>/issue/…), for ticket links in Mission Control. */
     workspace: process.env.LINEAR_WORKSPACE || "",
   },

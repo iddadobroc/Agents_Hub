@@ -30,7 +30,12 @@ export interface AppDeps {
   checker?: DeliveryChecker;
   /** Combined on-demand budget of the Grok accounts. */
   onDemand?: { defaults: OnDemandSettings; accounts: string[] };
-  linearStatus?: () => { enabled: boolean; lastRun: { at: Date; issues: number; applied: number; error?: string } | null };
+  linearStatus?: () => {
+    enabled: boolean; lastRun: { at: Date; issues: number; applied: number; error?: string } | null;
+    webhook?: { mode: "webhook" | "polling"; lastAt: Date | null; lastRun: { at: Date; issues: number; applied: number; error?: string } | null; rejected: number };
+  };
+  /** Linear webhook receiver (POST /webhooks/linear); the only route reachable through a public tunnel. */
+  linearWebhook?: { handle(rawBody: string, signature: string | null | undefined): Promise<{ status: number; body: Record<string, unknown> }> };
   syncNow?: () => Promise<void>;
   /** Clean stop (backup + close the database), requested by scripts\stop-hub.ps1. */
   shutdown?: () => void;
@@ -56,6 +61,18 @@ export function createApp(deps: AppDeps) {
   app.get("/favicon.png", (c) => faviconPng
     ? c.body(new Uint8Array(faviconPng), 200, { "content-type": "image/png", "cache-control": "public, max-age=86400" })
     : c.notFound());
+
+  // Linear webhooks arrive through a tunnel (public Host header). This route is registered before the local-only guard,
+  // exists only when LINEAR_WEBHOOK_SECRET is set, and accepts nothing without a valid Linear signature.
+  if (deps.linearWebhook) {
+    const receiver = deps.linearWebhook;
+    app.post("/webhooks/linear", async (c) => {
+      const raw = await c.req.text();
+      if (raw.length > 1_000_000) return c.json({ error: "too large" }, 413);
+      const r = await receiver.handle(raw, c.req.header("linear-signature"));
+      return c.json(r.body, r.status as 200);
+    });
+  }
 
   // Local-only: refuse anything not addressed to this machine (also blocks DNS-rebinding from web pages).
   app.use("*", async (c, next) => {
@@ -267,6 +284,7 @@ export function createApp(deps: AppDeps) {
         <p class="muted">
           Linear sync: {linear?.enabled ? (linear.lastRun ? `${ago(linear.lastRun.at)}, ${linear.lastRun.issues} issues, ${linear.lastRun.applied} new actions${linear.lastRun.error ? ` — error: ${linear.lastRun.error}` : ""}` : "starting…") : "off (set LINEAR_API_KEY in .env)"}
           {" · "}Last orchestrator review: {fs.last_review_at ? ago(fs.last_review_at) : "never"}
+          {linear?.webhook ? <> · Webhooks: {linear.webhook.mode === "webhook" ? "live" : "quiet, polling"}{linear.webhook.lastAt ? `, last delivery ${ago(linear.webhook.lastAt)}` : ", no delivery yet"}{linear.webhook.lastRun?.error ? ` — error: ${linear.webhook.lastRun.error}` : ""}{linear.webhook.rejected ? ` (${linear.webhook.rejected} rejected)` : ""}</> : null}
           {linear?.enabled ? <form method="post" action="/sync" style="display:inline;margin-left:8px"><button>Sync now</button></form> : null}
         </p>
 

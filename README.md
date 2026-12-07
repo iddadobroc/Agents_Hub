@@ -112,7 +112,7 @@ src/
     paths.ts                environment and allowed tools of the headless Claude runs
     util.ts                 entity-key helpers
   mcp/server.ts             MCP tools for workers and the orchestrator
-  linear/                   GraphQL client, poller/sync, parser for bot comments and `hub` blocks
+  linear/                   GraphQL client, poller/sync, webhook receiver, parser for bot comments and `hub` blocks
   chat/                     channels and mentions (chat.ts), ticket routing (assign.ts),
                             headless Claude runner (runner.ts), pause switch (pause.ts)
   cursor/bridge.ts          Cursor Cloud Agents: chat, runs, usage, directives
@@ -164,6 +164,7 @@ Fill in `.env` (every variable is described in `.env.example`):
 | Variable | Purpose |
 |---|---|
 | `LINEAR_API_KEY`, `LINEAR_TEAM_KEYS` | Linear key and the team keys to sync (e.g. `BOT`). Without it the hub still works (MCP, dashboard, Claude usage) but doesn't see bot comments or post directives. |
+| `LINEAR_WEBHOOK_SECRET` | Optional. Turns on Linear webhooks (see below); polling becomes the fallback. |
 | `LINEAR_WORKSPACE` | The slug in your Linear URLs (`linear.app/<slug>/…`), for ticket links in Mission Control. |
 | `MY_ACCOUNTS` | Emails of the Linear users your bot accounts post as, comma separated, one per Grok account. Each becomes a chat channel (Grok1, Grok2, …). Dashboard and reviews default to these. |
 | `CHAT_MODEL`, `CHAT_EFFORT`, `CHAT_MAX_RUNS_PER_HOUR`, `CHAT_MAX_GROK_REPLIES_PER_HOUR` | Claude's chat replies and their guards. |
@@ -227,6 +228,27 @@ embedded database at a time: stop the hub before `resync`, `rebuild` or `agent:c
 | `npm run rebuild -- 72` | Rebuild a lost or damaged database from Linear (backups are in `data/backups`). |
 | `npm run agent:create -- <name>` | Register an agent from the command line (or use the Agents page). |
 
+### Linear webhooks (optional)
+
+By default the hub polls Linear (every `LINEAR_POLL_SECONDS`, plus a 15-second lane for the chat tickets). With a
+webhook, Linear tells the hub about each issue or comment change within a second or two and polling drops to a
+safety net.
+
+1. The hub only listens on localhost, so Linear needs a tunnel to reach it, e.g.
+   `cloudflared tunnel --url http://localhost:8787` (or a named Cloudflare tunnel / ngrok for a stable URL).
+2. In Linear, Settings > API > New webhook (workspace admins only): URL `https://<tunnel host>/webhooks/linear`,
+   your bot teams (or all public teams), data change events for **Issues** and **Comments**.
+3. Copy the webhook's signing secret into `LINEAR_WEBHOOK_SECRET` and restart the hub.
+
+Only `POST /webhooks/linear` answers through the tunnel, and only for requests carrying a valid `Linear-Signature`
+and a `webhookTimestamp` within a minute; every other route still refuses non-local hosts. A delivery only makes
+the hub re-read that issue through the API, with the same idempotent ingest as polling.
+
+While deliveries keep arriving, the full poll runs every `LINEAR_WEBHOOK_FALLBACK_POLL_SECONDS` (default 900) and
+the chat lane pauses. After `LINEAR_WEBHOOK_STALE_MINUTES` (default 30) without a delivery, for example when the
+tunnel is down or Linear disabled the webhook after failed retries, normal polling resumes on its own. **Sync now**
+always runs a full poll. Mission Control shows the webhook state next to the Linear sync line.
+
 ## Tests
 
 ```powershell
@@ -240,7 +262,7 @@ Each test file opens its own embedded database: on a machine short of memory, or
 ## Status and ideas
 
 The hub runs locally for one owner. Postgres support is already there for a shared deployment. Next ideas:
-Linear webhooks instead of polling, registering the hub as a Linear agent app, an A2A Agent Card so other agent
+registering the hub as a Linear agent app, an A2A Agent Card so other agent
 platforms can join, and making the owner's chat handle and the orchestrator label pattern configurable. Ideas
 borrowed from mcp_agent_mail (leases and acknowledged messages), OpenAI Symphony (stall detection, claim
 reconciliation), Twining MCP (typed blackboard), LiteLLM (soft/hard budgets) and Langfuse (sampled LLM-judge scores).
