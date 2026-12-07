@@ -10,19 +10,20 @@ import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
 import { listDecisions, needsHumanTickets } from "../core/decisions.js";
 import type { CursorBridge } from "../cursor/bridge.js";
 import { config } from "../config.js";
+import { ORCHESTRATOR_AGENT, ORCHESTRATOR_LABEL, PREFIX_STRIP } from "../core/owner.js";
 
 /** Linear link of a ticket, when LINEAR_WORKSPACE is set. */
 const issueUrl = (id: string | null | undefined) =>
   id && config.linear.workspace ? `https://linear.app/${config.linear.workspace}/issue/${id}` : null;
 
-/** "Founders Bot 1 (owner: Davide Corbo)" → "Founders Bot 1"; fallback: prettified Bot ID. */
+/** "Founders Bot 1 (owner: Alex Doe)" → "Founders Bot 1"; fallback: prettified Bot ID. */
 export function displayName(label: string, descriptions: Record<string, string>): string {
   const d = descriptions[label];
   if (d) {
     const short = d.split(/\s+[·(]|\.\s/)[0].trim();
     if (short && short.length <= 40) return short;
   }
-  return label.replace(/^grok-davide2?-?/, "").replace(/^(grok|claude|cursor|gemini|gpt)-/, "").replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || label;
+  return label.replace(PREFIX_STRIP, "").replace(/^(grok|claude|cursor|gemini|gpt)-/, "").replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || label;
 }
 
 export async function labelDescriptions(hub: Hub): Promise<Record<string, string>> {
@@ -67,13 +68,13 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
   const accounts = fleet.accounts as any[];
 
   const bots = (fleet.agents as any[])
-    .filter((a) => a.name !== "claude-code-local" && a.role !== "orchestrator" && !/^grok-davide2?@/.test(a.name))
+    .filter((a) => a.name !== "claude-code-local" && a.role !== "orchestrator" && !ORCHESTRATOR_AGENT.test(a.name))
     .map((a) => {
       const label = String(a.name).split("@")[0];
       const ev = lastBy.get(a.id);
       const ageMin = ev ? (Date.now() - new Date(ev.ts).getTime()) / 60e3 : Infinity;
       // Only Grok bots belong to a Grok account (channel, pause, quota); Cursor and other agents post as the same
-      // Linear user but are shown in their own "Other agents" group (Davide, 2 Dec).
+      // Linear user but are shown in their own "Other agents" group (2 Dec).
       const ch = a.kind === "grok" ? channels.find((c) => c.account === a.account) : undefined;
       // Working = holds a live claim, or acted in the last 20 min on a ticket that is still open.
       // A bot whose last ticket is closed (or that just posted DONE) has finished, even minutes later.
@@ -206,7 +207,7 @@ async function grokUsagePanel(hub: Hub, account: string, latest: any, descriptio
   if (!latest) return null;
   const resets = latest.resets_at ? new Date(latest.resets_at) : null;
   const periodStart: string = latest.period_start ?? (resets ? new Date(resets.getTime() - 7 * 86400e3).toISOString().slice(0, 10) : new Date(Date.now() - 6 * 86400e3).toISOString().slice(0, 10));
-  const name = (n: string) => { const label = n.split("@")[0]; return { bot_id: label, display: /^grok-davide2?$/.test(label) ? "Grok orchestrator" : displayName(label, descriptions) }; };
+  const name = (n: string) => { const label = n.split("@")[0]; return { bot_id: label, display: ORCHESTRATOR_LABEL.test(label) ? "Grok orchestrator" : displayName(label, descriptions) }; };
   const week = await hub.db.query<{ name: string; share: number }>(
     `SELECT a.name, s.share_pct::float8 AS share FROM bot_week_share s JOIN agents a ON a.id = s.agent_id
      WHERE lower(a.account) = $1 AND s.period_start = $2 ORDER BY s.share_pct DESC`, [account, periodStart],
@@ -256,14 +257,14 @@ async function grokUsagePanel(hub: Hub, account: string, latest: any, descriptio
   };
 }
 
-/** Davide's decisions queue for Mission Control: open items, answered ones still being applied, recently closed. */
+/** The owner's decisions queue for Mission Control: open items, answered ones still being applied, recently closed. */
 async function decisionsLive(hub: Hub, channels: { account: string; label: string }[], descriptions: Record<string, string>) {
   const who = (askedBy: string, account: string | null) => {
     const label = askedBy.split("@")[0];
     const grok = channels.find((c) => c.account === account)?.label ?? null;
     if (label === "claude-orchestrator" || askedBy === "claude") return { kind: "claude", name: "Claude", grok: null };
     if (label.startsWith("claude-")) return { kind: "claude", name: label, grok: null };
-    return { kind: "grok", name: /^grok-davide2?$/.test(label) ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
+    return { kind: "grok", name: ORCHESTRATOR_LABEL.test(label) ? `${grok ?? "Grok"} orchestrator` : displayName(label, descriptions), grok };
   };
   const shape = (d: Awaited<ReturnType<typeof listDecisions>>[number]) => ({ ...d, who: who(d.asked_by, d.account), ticket_url: issueUrl(d.ticket) });
   const [open, decided, closed, needs] = await Promise.all([

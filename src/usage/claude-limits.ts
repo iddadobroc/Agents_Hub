@@ -1,5 +1,5 @@
 /**
- * Davide's Claude plan limits (the "Your usage limits" card in Claude): 5-hour window, weekly window, and whether
+ * The owner's Claude plan limits (the "Your usage limits" card in Claude): 5-hour window, weekly window, and whether
  * usage credits (extra usage) are on or in use. Source: the `rate_limit_event` Claude Code prints in stream-json mode
  * after every API call, read from the hub's own Claude runs (chat replies) or from a tiny Haiku probe
  * (~4k tokens, tools/MCP/settings off, no session saved) at most every few minutes while Mission Control is open.

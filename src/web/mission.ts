@@ -1,4 +1,5 @@
 /** Mission Control: orchestrators, live bots and the chat on one page. Rendered client-side from /api/live. */
+import { OWNER, BOT_PREFIX } from "../core/owner.js";
 export const missionHtml = /* html */ `<!doctype html>
 <html lang="en">
 <head>
@@ -10,7 +11,7 @@ export const missionHtml = /* html */ `<!doctype html>
 <style>
 :root{
   --bg:#f6f6f3;--panel:#ffffff;--ink:#1c1c1a;--muted:#73736c;--line:#e7e6e1;--soft:#f1f0eb;
-  --claude:#d97757;--grok1:#6366f1;--grok2:#0f9d76;--davide:#2563eb;--warn:#c27a12;--bad:#d14343;--ok:#1f9d55;
+  --claude:#d97757;--grok1:#6366f1;--grok2:#0f9d76;--me:#2563eb;--warn:#c27a12;--bad:#d14343;--ok:#1f9d55;
   --shadow:0 1px 2px rgba(0,0,0,.04),0 4px 14px rgba(0,0,0,.05);
 }
 @media (prefers-color-scheme:dark){:root{
@@ -124,7 +125,7 @@ header nav a:hover{background:var(--soft);color:var(--ink)}
 .dctx.clip{max-height:4.4em;overflow:hidden;-webkit-mask:linear-gradient(#000 60%,transparent);mask:linear-gradient(#000 60%,transparent)}
 .dmore{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;padding:2px 0}
 .dlinks{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:12px}
-.dlinks a{color:var(--davide);text-decoration:none}.dlinks a:hover{text-decoration:underline}
+.dlinks a{color:var(--me);text-decoration:none}.dlinks a:hover{text-decoration:underline}
 .dopts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .dopt{border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer;text-align:left;max-width:100%}
 .dopt:hover{border-color:var(--ink)}
@@ -190,7 +191,7 @@ header nav a:hover{background:var(--soft);color:var(--ink)}
 .working .eye{animation:blink 3.2s infinite}
 .working::after{content:"";position:absolute;left:0;bottom:0;height:3px;width:40%;background:linear-gradient(90deg,transparent,var(--c),transparent);animation:scan 1.8s ease-in-out infinite}
 .recent .ava{opacity:.9}
-.finished .badge{background:color-mix(in srgb,var(--davide) 14%,var(--panel));color:var(--davide)}
+.finished .badge{background:color-mix(in srgb,var(--me) 14%,var(--panel));color:var(--me)}
 .finished .ava{opacity:.85}
 .idle .ava,.account_paused .ava{filter:grayscale(1);opacity:.55}
 .idle .zzz,.account_paused .zzz{display:block}
@@ -212,7 +213,7 @@ header nav a:hover{background:var(--soft);color:var(--ink)}
 .msg .ava svg{width:16px;height:16px}
 .msg .bub{background:var(--soft);border-radius:4px 14px 14px 14px;padding:8px 11px;max-width:88%;min-width:0}
 .msg.me{flex-direction:row-reverse}
-.msg.me .bub{background:var(--davide);color:#fff;border-radius:14px 4px 14px 14px}
+.msg.me .bub{background:var(--me);color:#fff;border-radius:14px 4px 14px 14px}
 .msg.system .bub{background:transparent;border:1px dashed var(--line);color:var(--muted);font-size:12.5px}
 .msg .hd{font-size:11.5px;color:var(--muted);margin-bottom:3px}
 .msg.me .hd{color:rgba(255,255,255,.8);text-align:right}
@@ -287,7 +288,7 @@ textarea:focus{border-color:var(--muted)}
   </aside>
 </div>
 <script>
-const COLORS = { claude: "var(--claude)", davide: "var(--davide)" };
+const COLORS = { claude: "var(--claude)", "${OWNER}": "var(--me)" };
 const GROK_COLORS = ["var(--grok1)", "var(--grok2)", "#b45309", "#7c3aed"];
 let live = null, lastChatKey = "", selected = new Set(["all"]), sending = false;
 
@@ -330,7 +331,7 @@ function grokColor(id) {
   return GROK_COLORS[Math.max(0, i)];
 }
 function colorOf(id) { return COLORS[id] || grokColor(id); }
-function nameOf(id) { if (id === "davide") return "You"; return (live?.orchestrators || []).find((o) => o.id === id)?.name || id; }
+function nameOf(id) { if (id === "${OWNER}") return "You"; return (live?.orchestrators || []).find((o) => o.id === id)?.name || id; }
 
 const claudeSvg = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M12 2l1.6 7.1L20.5 6l-5 5.3L22 12l-6.5.7 5 5.3-6.9-3.1L12 22l-1.6-7.1L3.5 18l5-5.3L2 12l6.5-.7-5-5.3 6.9 3.1z"/></svg>';
 function robot(color) {
@@ -342,7 +343,7 @@ function robot(color) {
 function avatar(id, size) {
   const c = colorOf(id);
   if (id === "claude") return '<div class="ava" style="background:' + c + '">' + claudeSvg + "</div>";
-  if (id === "davide") return '<div class="ava" style="background:' + c + '">D</div>';
+  if (id === "${OWNER}") return '<div class="ava" style="background:' + c + '">${OWNER.charAt(0).toUpperCase()}</div>';
   const label = nameOf(id).replace(/^Grok */, "G");
   // Longer labels ("G4.7", "Neon") get a smaller font so they stay inside the circle, also in the small chat avatars.
   const fit = label.length > 2 ? "font-size:" + (label.length > 3 ? 0.62 : 0.75) + "em;letter-spacing:-.02em;" : "";
@@ -578,7 +579,7 @@ function renderChips() {
     else { selected.delete("all"); selected.has(id) ? selected.delete(id) : selected.add(id); if (!selected.size) selected.add("all"); }
     renderChips();
   });
-  document.getElementById("people").innerHTML = ["davide", "claude", ...groks.map((g) => g.id)].map((id) => avatar(id)).join("");
+  document.getElementById("people").innerHTML = ["${OWNER}", "claude", ...groks.map((g) => g.id)].map((id) => avatar(id)).join("");
   renderModel();
 }
 
@@ -620,7 +621,7 @@ function renderChat() {
   lastChatKey = key;
   if (!live.chat.length) { box.innerHTML = '<div class="empty" style="text-align:center;margin-top:30px">No messages yet. Say hi to Claude and the Grok orchestrators.</div>'; return; }
   box.innerHTML = live.chat.map((m) => {
-    const me = m.author === "davide", sys = m.author_kind === "system";
+    const me = m.author === "${OWNER}", sys = m.author_kind === "system";
     const to = m.recipients.length ? " → " + m.recipient_names.map(esc).join(", ") : "";
     const dl = Object.entries(m.deliveries || {}).map(([acc, d]) => {
       const n = esc(nameOf(acc));
@@ -646,8 +647,8 @@ function renderTyping() {
   t.innerHTML = live.runner?.running ? 'Claude is writing<span class="thinkdots"><b></b><b></b><b></b></span>' : "";
 }
 
-const KIND_COLORS = { orchestrator: "var(--claude)", review: "#b45309", chat: "var(--davide)", worker: "var(--grok1)", other: "#9b9a92" };
-const modelColor = (m) => /fable/.test(m) ? "#7c3aed" : /opus/.test(m) ? "var(--claude)" : /sonnet/.test(m) ? "var(--davide)" : /haiku/.test(m) ? "var(--grok2)" : "#9b9a92";
+const KIND_COLORS = { orchestrator: "var(--claude)", review: "#b45309", chat: "var(--me)", worker: "var(--grok1)", other: "#9b9a92" };
+const modelColor = (m) => /fable/.test(m) ? "#7c3aed" : /opus/.test(m) ? "var(--claude)" : /sonnet/.test(m) ? "var(--me)" : /haiku/.test(m) ? "var(--grok2)" : "#9b9a92";
 const modelLabel = (m) => (live.models || []).find((x) => x.id === m)?.label || String(m).replace(/^claude-/, "").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2");
 let usageWin = "week";
 try { usageWin = localStorage.getItem("hub:usageWin") || "week"; } catch (e) {}
@@ -660,7 +661,7 @@ const resetText = (t) => {
 function limitRow(label, w) {
   if (!w) return '<div class="lim"><div class="t">' + label + '<span>not reported</span></div><div class="bar"></div></div>';
   const v = Math.max(0, Math.min(100, w.used_pct));
-  const col = v >= 90 ? "var(--bad)" : v >= 75 ? "var(--warn)" : "var(--davide)";
+  const col = v >= 90 ? "var(--bad)" : v >= 75 ? "var(--warn)" : "var(--me)";
   return '<div class="lim"><div class="t">' + label + "<span>" + resetText(w.resets_at) + "</span><b>" + Math.round(w.used_pct) + '%</b></div><div class="bar"><i style="width:' + v + "%;background:" + col + '"></i></div></div>';
 }
 let usageOpen = false;
@@ -693,7 +694,7 @@ function renderOnDemand() {
   };
   const r = document.getElementById("odresume");
   if (r) r.onclick = async () => {
-    if (!confirm("Resume all grok-davide and grok-davide2 bots? They will spend on-demand again.")) return;
+    if (!confirm("Resume all ${BOT_PREFIX} and ${BOT_PREFIX}2 bots? They will spend on-demand again.")) return;
     await fetch("/api/ondemand/resume", { method: "POST" });
     await refresh();
   };

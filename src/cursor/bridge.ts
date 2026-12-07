@@ -1,19 +1,20 @@
 /**
- * Cursor Cloud Agents bridge (Davide, 2 Dec 2026): Neon (Gemini 4 Neon) and Grok 4.7 run as Cursor Cloud Agents.
+ * Cursor Cloud Agents bridge: Neon (Gemini 4 Neon) and Grok 4.7 run as Cursor Cloud Agents.
  * They keep working through Linear comments like the Grok bots; this bridge adds what Linear can't give:
  *  - chat → agent: a hub chat message to "Neon"/"Grok47" is sent to the bot's live Cursor agent (steer while it runs,
  *    follow-up when idle) or starts a new agent with the bot's protocol preamble;
  *  - agent → chat: the final reply of every run of one of the bots is posted in the hub chat as the bot's message
- *    (an @claude / @davide at the start wakes that participant, as for the Grok orchestrators);
+ *    (an @claude / @owner at the start wakes that participant, as for the Grok orchestrators);
  *  - usage: tokens and cost of every run (GET /v1/agents/{id}/usage) are stored in `usage` for the bot, per run;
  *  - directives: a HUB DIRECTIVE for a Cursor bot is also steered into its live agent, so it reads it at once.
  * Uses a user API key (CURSOR_API_KEY, Cloud Agents permission). No admin key needed.
  */
 import type { Hub, Agent } from "../core/hub.js";
 import type { Chat, ChatMessage, Channel, Delivery, CursorTransport } from "../chat/chat.js";
+import { OWNER, OWNER_NAME } from "../core/owner.js";
 
 export interface CursorBot {
-  id: string;            // Bot ID = Linear label, e.g. cursor-davide-neon
+  id: string;            // Bot ID = Linear label, e.g. cursor-owner-neon
   label: string;         // chat name, e.g. Neon (used for @mentions)
   display: string;       // e.g. Neon Bot
   model: string;         // Cursor model id, e.g. gemini-4-neon
@@ -34,11 +35,11 @@ export interface CursorOptions {
   since?: Date;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
-  /** Team key with read:* (CURSOR_ADMIN_API_KEY): every usage event of Davide's user, IDE included. Optional. */
+  /** Team key with read:* (CURSOR_ADMIN_API_KEY): every usage event of the owner's user, IDE included. Optional. */
   adminKey?: string;
   /** Day of the month the Cursor billing cycle starts. */
   cycleDay?: number;
-  /** Default pool sizes in USD until Davide calibrates them in Mission Control. */
+  /** Default pool sizes in USD until the owner calibrates them in Mission Control. */
   poolSizes?: Partial<Record<"other" | "cursor", number>>;
 }
 
@@ -48,7 +49,7 @@ interface Row { agent_id: string; bot: string | null; name: string | null; statu
 
 const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const REPLY_NOTE =
-  "_Agents Hub chat. Your final message of this run is posted back to the hub chat as yours: start it with @claude or @davide " +
+  "_Agents Hub chat. Your final message of this run is posted back to the hub chat as yours: start it with @claude or @" + OWNER + " " +
   "when one of us must act (otherwise it is read as FYI). Keep it short; work details stay in the Linear ticket._";
 
 export class CursorBridge implements CursorTransport {
@@ -131,10 +132,10 @@ export class CursorBridge implements CursorTransport {
 
   private preamble(b: CursorBot) {
     return [
-      `You are **${b.display}** (Bot ID \`${b.id}\`), one of Davide Corbo's Dealroom curation bots, running as a Cursor Cloud Agent.`,
+      `You are **${b.display}** (Bot ID \`${b.id}\`), one of ${OWNER_NAME}'s Dealroom curation bots, running as a Cursor Cloud Agent.`,
       `Before acting, read your protocol in Linear ${b.protocolTicket} (description) and follow it: \`Bot ID: ${b.id}\` in the first line of every Linear comment, claims, checkpoints, hub blocks, directives and acks.`,
       "Work only on the tickets this message names (they carry your label). Never use Gmail, Google Calendar or Slack.",
-      "The message below comes from the Agents Hub chat (Davide, Claude the orchestrator, the Grok orchestrators).",
+      "The message below comes from the Agents Hub chat (" + OWNER_NAME + ", Claude the orchestrator, the Grok orchestrators).",
       "",
     ].join("\n");
   }
@@ -161,9 +162,9 @@ export class CursorBridge implements CursorTransport {
         return { status: "posted", via: "cursor steer", agent_id: cur.agent_id, run_id: r.runId, at };
       }
     }
-    // No live conversation: only Davide or Claude start a new (paid) agent; a Grok's message waits for one.
+    // No live conversation: only the owner or Claude start a new (paid) agent; a Grok's message waits for one.
     if (msg.author_kind !== "human" && msg.author_kind !== "claude") {
-      return { status: "failed", reason: `${b.label} has no live Cursor agent: Davide or Claude must start one` };
+      return { status: "failed", reason: `${b.label} has no live Cursor agent: ${OWNER_NAME} or Claude must start one` };
     }
     const repo = this.opts.repoUrl || (await this.lastRepo(b.id));
     const created = await this.api<{ agent: ApiAgent; run: ApiRun }>("POST", "/v1/agents", {
@@ -203,12 +204,12 @@ export class CursorBridge implements CursorTransport {
     return cur.agent_id;
   }
 
-  /** Davide paused the bot in Mission Control: tell its running agent to checkpoint and stop. */
+  /** The owner paused the bot in Mission Control: tell its running agent to checkpoint and stop. */
   async stopRunning(botId: string): Promise<string | null> {
     const cur = await this.currentAgent(botId);
     if (!cur || cur.status !== "ACTIVE") return null;
     await this.api("POST", `/v1/agents/${cur.agent_id}/runs`, {
-      prompt: { text: "**STOP — Davide paused you in the Agents Hub.** Finish the item you are on, post a CHECKPOINT on the ticket (with the usage block), then stop and wait. Don't start anything new until a message says you can resume." },
+      prompt: { text: "**STOP — " + OWNER_NAME + " paused you in the Agents Hub.** Finish the item you are on, post a CHECKPOINT on the ticket (with the usage block), then stop and wait. Don't start anything new until a message says you can resume." },
       delivery: "steer",
     });
     return cur.agent_id;
@@ -229,7 +230,7 @@ export class CursorBridge implements CursorTransport {
     );
   }
 
-  /** Which bot an agent Davide started by hand belongs to: its first prompt names it (Bot ID or display name). */
+  /** Which bot an agent the owner started by hand belongs to: its first prompt names it (Bot ID or display name). */
   private async attribute(row: Row) {
     let bot: string | null = null;
     try {
@@ -334,7 +335,7 @@ export class CursorBridge implements CursorTransport {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (now.getUTCDate() >= d ? 0 : 1), d));
   }
 
-  /** Pool sizes in USD: set by Davide ("Calibrate": the % Cursor shows → size = cost / %), else the configured default. */
+  /** Pool sizes in USD: set by the owner ("Calibrate": the % Cursor shows → size = cost / %), else the configured default. */
   private async poolSizes(): Promise<Record<PoolKey, number | null>> {
     const rows = await this.hub.db.query<{ key: string; value: string }>(`SELECT key, value FROM kv WHERE key LIKE 'cursor:pool_size:%'`);
     const out: Record<PoolKey, number | null> = { other: this.opts.poolSizes?.other ?? null, cursor: this.opts.poolSizes?.cursor ?? null };
@@ -363,7 +364,7 @@ export class CursorBridge implements CursorTransport {
     return { source: "cloud_agents", costs, byBot };
   }
 
-  /** Davide reads "X% used" for a pool in Cursor's dashboard: the pool size follows from the cost we see now. */
+  /** The owner reads "X% used" for a pool in Cursor's dashboard: the pool size follows from the cost we see now. */
   async calibrate(pool: PoolKey, pct: number): Promise<number | null> {
     const { costs } = await this.poolCosts();
     if (!(pct > 0) || !(costs[pool] > 0)) return null;
@@ -374,7 +375,7 @@ export class CursorBridge implements CursorTransport {
     return size;
   }
 
-  // ───────────── Admin API (team key with read:*): every usage event of Davide's user ─────────────
+  // ───────────── Admin API (team key with read:*): every usage event of the owner's user ─────────────
 
   admin: { ok: boolean; error?: string; at: string; cycleStart: string; pools: Record<PoolKey, number>; byModel: Record<string, { cents: number; tokens: number; events: number }>; onDemandCents?: number } | null = null;
 

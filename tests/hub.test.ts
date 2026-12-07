@@ -24,9 +24,9 @@ describe("agents", () => {
   });
 
   it("auto-registers Linear-only bots without a token", async () => {
-    const a = await hub.ensureAgent("grok-davide-founders-2");
+    const a = await hub.ensureAgent("grok-owner-founders-2");
     expect(a.kind).toBe("grok");
-    const again = await hub.ensureAgent("GROK-davide-founders-2");
+    const again = await hub.ensureAgent("GROK-owner-founders-2");
     expect(again.id).toBe(a.id);
   });
 });

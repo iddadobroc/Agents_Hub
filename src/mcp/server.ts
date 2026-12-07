@@ -8,6 +8,7 @@ import path from "node:path";
 import type { Chat } from "../chat/chat.js";
 import { fileDecision, listDecisions, closeDecision, getDecision } from "../core/decisions.js";
 import { qualityByWeek, weeklyTotals } from "../review/quality.js";
+import { OWNER, OWNER_NAME, BOT_PREFIX } from "../core/owner.js";
 
 const ok = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: JSON.stringify({ error: message }) }], isError: true });
@@ -23,7 +24,7 @@ Protocol:
 3. Every ~5 items post_update(type="checkpoint") (it also renews your claims). Post "done" with the entity keys you finished; "blocked" with why.
 4. Save what others must know with remember(): kind "warning" for traps, "decision" for rulings, scope = ticket or "global".
 5. Report usage with report_usage (today's totals so far) at least twice a day and at the end of a run.
-6. Anything only Davide can decide goes to his decisions queue with ask_decision (never only in a chat or a comment).
+6. Anything only ${OWNER_NAME} can decide goes to their decisions queue with ask_decision (never only in a chat or a comment).
 Keep messages short: the hub is read by other agents with token budgets.`;
 
 /** Build an MCP server bound to one authenticated agent (stateless: one per HTTP request). */
@@ -166,7 +167,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   }, async ({ id, note }) => ok({ acked: await hub.ackDirective(agent, id, note) }));
 
   server.registerTool("ask_decision", {
-    description: "Put a question in Davide's decisions queue (Mission Control): use it for everything only Davide can decide (routing, new work, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases). One question per item, 2-5 concrete options, your recommendation, short context with evidence links. His answer comes back to you in the hub chat; after applying it call close_decision.",
+    description: "Put a question in " + OWNER_NAME + "'s decisions queue (Mission Control): use it for everything only " + OWNER_NAME + " can decide (routing, new work, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases). One question per item, 2-5 concrete options, your recommendation, short context with evidence links. The answer comes back to you in the hub chat; after applying it call close_decision.",
     inputSchema: {
       title: z.string().min(5).max(200).describe("The question, short (e.g. 'Merge e2e_3 into testerarmy_yc_x26?')"),
       context: z.string().max(4000).optional().describe("What happened, the evidence, what each option means (a few lines, plain text)"),
@@ -185,7 +186,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   });
 
   server.registerTool("close_decision", {
-    description: "Mark a decision of Davide as applied (after you carried it out). Note = what was done (ids, links).",
+    description: "Mark a decision of " + OWNER_NAME + " as applied (after you carried it out). Note = what was done (ids, links).",
     inputSchema: { id: z.number().int().positive(), note: z.string().max(1000).optional() },
   }, async ({ id, note }) => {
     const d = await getDecision(hub, id);
@@ -196,7 +197,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   });
 
   server.registerTool("list_decisions", {
-    description: "Davide's decisions queue. status: open (waiting for him), decided (answered, to be applied), done, dismissed.",
+    description: OWNER_NAME + "'s decisions queue. status: open (waiting for the owner), decided (answered, to be applied), done, dismissed.",
     inputSchema: { status: z.array(z.enum(["open", "decided", "done", "dismissed"])).optional(), limit: z.number().int().min(1).max(200).optional() },
     annotations: { readOnlyHint: true },
   }, async ({ status, limit }) => ok({ decisions: await listDecisions(hub, { status, limit }) }));
@@ -273,7 +274,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   });
 
   server.registerTool("issue_directive", {
-    description: "ORCHESTRATOR. Send an instruction or correction to one agent (or everyone on a ticket). A Grok bot gets it now as a Linear comment on the ticket it is working on (else on `ticket`, else its latest ticket), which also wakes it; it is held only when Davide stopped that bot or its account (delivered when it works again); hub-connected agents read it via MCP (delivery=hub). Never post linear_comment yourself.",
+    description: "ORCHESTRATOR. Send an instruction or correction to one agent (or everyone on a ticket). A Grok bot gets it now as a Linear comment on the ticket it is working on (else on `ticket`, else its latest ticket), which also wakes it; it is held only when " + OWNER_NAME + " stopped that bot or its account (delivered when it works again); hub-connected agents read it via MCP (delivery=hub). Never post linear_comment yourself.",
     inputSchema: {
       ticket: ticketId.optional(),
       to_agent: z.string().optional().describe("Agent name; omit to address everyone on the ticket."),
@@ -334,18 +335,18 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   if (opts.chat) {
     const chat = opts.chat;
     server.registerTool("chat_read", {
-      description: "ORCHESTRATOR. Read the Agents Hub chat (Davide, Claude, the Grok orchestrators Grok1/Grok2). Returns messages oldest first with author, recipients and delivery status per Grok account (posted/queued), plus the channels (Grok label, account, channel ticket, paused or not).",
+      description: "ORCHESTRATOR. Read the Agents Hub chat (" + OWNER_NAME + ", Claude, the Grok orchestrators Grok1/Grok2). Returns messages oldest first with author, recipients and delivery status per Grok account (posted/queued), plus the channels (Grok label, account, channel ticket, paused or not).",
       inputSchema: { since_id: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(200).optional() },
       annotations: { readOnlyHint: true },
     }, async ({ since_id, limit }) => ok({ channels: await chat.channels(), messages: await chat.list({ sinceId: since_id, limit: limit ?? 40 }) }));
 
     server.registerTool("chat_post", {
-      description: "ORCHESTRATOR. Write in the Agents Hub chat as Claude. `to`: any of davide, grok1, grok2, neon, grok47 (labels from chat_read), or [\"all\"] for everyone (never reaches the Cursor agents); omitted = Davide only. neon / grok47 are Cursor Cloud Agents: the message steers their running agent, follows up an idle one, or starts a new paid agent run. A message to a Grok is posted on its Linear channel ticket and wakes its orchestrator routine. You may write to the Groks whenever it helps the work (Davide's orders, corrections, review digests, questions), unless Davide has stopped you or them; an account Davide paused keeps it queued. Optional `hold: true`: shown in the chat but posted only with Davide's next message to that Grok (or his Send now).",
+      description: "ORCHESTRATOR. Write in the Agents Hub chat as Claude. `to`: any of " + OWNER + ", grok1, grok2, neon, grok47 (labels from chat_read), or [\"all\"] for everyone (never reaches the Cursor agents); omitted = " + OWNER_NAME + " only. neon / grok47 are Cursor Cloud Agents: the message steers their running agent, follows up an idle one, or starts a new paid agent run. A message to a Grok is posted on its Linear channel ticket and wakes its orchestrator routine. You may write to the Groks whenever it helps the work (" + OWNER_NAME + "'s orders, corrections, review digests, questions), unless " + OWNER_NAME + " has stopped you or them; an account " + OWNER_NAME + " paused keeps it queued. Optional `hold: true`: shown in the chat but posted only with " + OWNER_NAME + "'s next message to that Grok (or Send now).",
       inputSchema: { text: z.string().min(1).max(6000), to: z.array(z.string()).optional(), hold: z.boolean().optional() },
     }, async ({ text, to, hold }) => {
       try {
-        // Omitted `to` = Davide only: a Claude reply must never reach (and wake) a Grok by accident.
-        const recipients = to?.length ? await chat.resolveRecipients(to) : ["davide"];
+        // Omitted `to` = the owner only: a Claude reply must never reach (and wake) a Grok by accident.
+        const recipients = to?.length ? await chat.resolveRecipients(to) : [OWNER];
         const m = await chat.post({ author: "claude", kind: "claude", text, recipients, source: "mcp", hold: hold === true });
         return ok({ id: m?.id, deliveries: m?.deliveries });
       } catch (e) {
@@ -357,7 +358,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   if (opts.chat?.router) {
     const chat = opts.chat, router = opts.chat.router;
     server.registerTool("assign_ticket", {
-      description: "ORCHESTRATOR. Route BOT/BOTDEV tickets to a bot in Linear: sets the assignee (the bot's account) and the bot label (its Bot ID), removing other bot labels. Only on Davide's explicit order (routing is his call). `bot` = a Bot ID such as cursor-davide-neon, cursor-davide-grok, grok-davide-founders-2, grok-davide2-enhancement. Tickets In Progress with another bot, Done or Canceled are skipped and reported. Does not message the bot: use chat_post for that.",
+      description: "ORCHESTRATOR. Route BOT/BOTDEV tickets to a bot in Linear: sets the assignee (the bot's account) and the bot label (its Bot ID), removing other bot labels. Only on " + OWNER_NAME + "'s explicit order (routing is the owner's call). `bot` = a Bot ID such as cursor-owner-neon, cursor-owner-grok, " + BOT_PREFIX + "-founders-2, " + BOT_PREFIX + "2-enhancement. Tickets In Progress with another bot, Done or Canceled are skipped and reported. Does not message the bot: use chat_post for that.",
       inputSchema: { tickets: z.array(z.string().regex(/^[A-Za-z]{2,10}-\d+$/)).min(1).max(30), bot: z.string().min(3) },
     }, async ({ tickets, bot }) => {
       const channels = await chat.channels();

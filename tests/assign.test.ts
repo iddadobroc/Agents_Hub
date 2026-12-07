@@ -52,20 +52,20 @@ describe("ticket routing from the chat", () => {
 
   it("gives a Todo ticket to a Cursor bot: assignee + its label, other bot labels removed", async () => {
     linear.add("BOT-50", "unstarted", A2, ["add", "grok-me-founders"]);
-    await chat.post({ author: "davide", kind: "human", text: "Start BOT-50 please", recipients: ["cursor-bot-neon"] });
+    await chat.post({ author: "owner", kind: "human", text: "Start BOT-50 please", recipients: ["cursor-bot-neon"] });
     expect(linear.updates).toEqual([{ id: "id-BOT-50", input: { assigneeId: "U1", addedLabelIds: ["L-neon"], removedLabelIds: ["L-f1"] } }]);
     expect((await notes())[0]).toMatch(/Neon \(cursor-bot-neon\)[\s\S]*BOT-50: set assignee owner, label cursor-bot-neon, removed grok-me-founders/);
   });
 
   it("names a Grok bot by display name and uses the account's own labels", async () => {
     linear.add("BOT-60", "unstarted", null, []);
-    await chat.post({ author: "davide", kind: "human", text: "dai BOT-60 a Founders Bot 2", recipients: [A2] });
+    await chat.post({ author: "owner", kind: "human", text: "dai BOT-60 a Founders Bot 2", recipients: [A2] });
     expect(linear.updates[0].input).toEqual({ assigneeId: "U2", addedLabelIds: ["L-2f2"] });
   });
 
   it("without a bot named, sets only the assignee and leaves the label to the orchestrator", async () => {
     linear.add("BOT-61", "unstarted", null, []);
-    await chat.post({ author: "davide", kind: "human", text: "assign BOT-61", recipients: [A1] });
+    await chat.post({ author: "owner", kind: "human", text: "assign BOT-61", recipients: [A1] });
     expect(linear.updates[0].input).toEqual({ assigneeId: "U1" });
     expect((await notes())[0]).toMatch(/label left to the orchestrator/);
   });
@@ -74,8 +74,8 @@ describe("ticket routing from the chat", () => {
     linear.add("BOT-70", "started", A1, ["grok-me-founders"]);
     linear.add("BOT-71", "completed", A1, ["cursor-bot-neon"]);
     linear.add("BOT-72", "unstarted", null, []);
-    await chat.post({ author: "davide", kind: "human", text: "start BOT-70 and BOT-71", recipients: ["cursor-bot-neon"] });
-    await chat.post({ author: "davide", kind: "human", text: "how is BOT-72 going?", recipients: ["cursor-bot-neon"] });
+    await chat.post({ author: "owner", kind: "human", text: "start BOT-70 and BOT-71", recipients: ["cursor-bot-neon"] });
+    await chat.post({ author: "owner", kind: "human", text: "how is BOT-72 going?", recipients: ["cursor-bot-neon"] });
     await chat.post({ author: "claude", kind: "claude", text: "start BOT-72", recipients: ["cursor-bot-neon"] });
     expect(linear.updates).toEqual([]);
     const [n] = await notes();
@@ -85,8 +85,8 @@ describe("ticket routing from the chat", () => {
 
   it("refuses a label of another account and several bot recipients", async () => {
     linear.add("BOT-80", "unstarted", null, []);
-    await chat.post({ author: "davide", kind: "human", text: "start BOT-80 with grok-me-founders-2", recipients: [A2] });
-    await chat.post({ author: "davide", kind: "human", text: "start BOT-80", recipients: [A1, "cursor-bot-neon"] });
+    await chat.post({ author: "owner", kind: "human", text: "start BOT-80 with grok-me-founders-2", recipients: [A2] });
+    await chat.post({ author: "owner", kind: "human", text: "start BOT-80", recipients: [A1, "cursor-bot-neon"] });
     expect(linear.updates).toEqual([]);
     const ns = await notes();
     expect(ns[0]).toMatch(/grok-me-founders-2 is not a bot of Grok2/);

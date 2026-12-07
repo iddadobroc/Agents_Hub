@@ -73,7 +73,7 @@ export class LinearClient {
     return out;
   }
 
-  /** Bot labels (grok-*, claude-*, cursor-*, gemini-*, gpt-*) with their descriptions, e.g. "Founders Bot 1 (owner: Davide Corbo)". */
+  /** Bot labels (grok-*, claude-*, cursor-*, gemini-*, gpt-*) with their descriptions, e.g. "Founders Bot 1 (owner: Alex Doe)". */
   async botLabels(): Promise<{ name: string; description: string | null }[]> {
     const data: any = await this.gql(
       `query { issueLabels(first: 250, filter: { or: [{ name: { startsWith: "grok-" } }, { name: { startsWith: "claude-" } }, { name: { startsWith: "cursor-" } }, { name: { startsWith: "gemini-" } }, { name: { startsWith: "gpt-" } }] }) {

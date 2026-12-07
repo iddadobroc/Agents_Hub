@@ -18,6 +18,7 @@ import { Layout, fmt, fmtUsd, ago, BudgetBar } from "./web/layout.js";
 import { listDecisions, decide, dismiss } from "./core/decisions.js";
 import { qualityByWeek, weeklyTotals } from "./review/quality.js";
 import { readFileSync } from "node:fs";
+import { OWNER, OWNER_NAME } from "./core/owner.js";
 
 export interface AppDeps {
   hub: Hub;
@@ -113,14 +114,14 @@ export function createApp(deps: AppDeps) {
       const meta: Record<string, unknown> = {};
       if (body.model) meta.model = body.model;
       if (body.effort) meta.effort = body.effort;
-      const m = await deps.chat.post({ author: "davide", kind: "human", text, recipients, source: "hub", meta });
+      const m = await deps.chat.post({ author: OWNER, kind: "human", text, recipients, source: "hub", meta });
       return c.json({ id: m?.id, deliveries: m?.deliveries });
     } catch (e) {
       return c.json({ error: (e as Error).message }, 400);
     }
   });
 
-  // Decisions queue: Davide answers from Mission Control; the answer goes back to whoever asked.
+  // Decisions queue: the owner answers from Mission Control; the answer goes back to whoever asked.
   app.get("/api/decisions", async (c) => {
     const status = (c.req.query("status") ?? "open").split(",").filter(Boolean);
     return c.json({ decisions: await listDecisions(hub, { status }) });
@@ -146,7 +147,7 @@ export function createApp(deps: AppDeps) {
     const s = { limit_usd: n(body.limit_usd, 1, 1e6, cur.limit_usd), warn_pct: n(body.warn_pct, 1, 100, cur.warn_pct), stop_pct: n(body.stop_pct, 1, 100, cur.stop_pct) };
     if (s.warn_pct > s.stop_pct) s.warn_pct = s.stop_pct;
     await setOnDemandSettings(hub, s);
-    await deps.chat?.post({ author: "davide", kind: "system", text: `On-demand budget set to $${s.limit_usd} for both accounts (warning at ${s.warn_pct}%, automatic stop at ${s.stop_pct}%).` });
+    await deps.chat?.post({ author: OWNER, kind: "system", text: `On-demand budget set to $${s.limit_usd} for both accounts (warning at ${s.warn_pct}%, automatic stop at ${s.stop_pct}%).` });
     return c.json(await checkOnDemand(hub, deps.chat, deps.onDemand.defaults, deps.onDemand.accounts));
   });
 
@@ -169,13 +170,13 @@ export function createApp(deps: AppDeps) {
     const paused = body?.paused === true;
     await setClaudePaused(hub.db, paused);
     deps.runner?.setPaused(paused);
-    await deps.chat?.post({ author: "davide", kind: "system", text: paused
-      ? "Claude paused: no automatic replies, scheduled review or checks until Davide resumes it."
-      : "Claude resumed: it answers Davide and the Groks again." });
+    await deps.chat?.post({ author: OWNER, kind: "system", text: paused
+      ? `Claude paused: no automatic replies, scheduled review or checks until ${OWNER_NAME} resumes it.`
+      : `Claude resumed: it answers ${OWNER_NAME} and the Groks again.` });
     return c.json({ ok: true, paused });
   });
 
-  // Davide types the "% used" Cursor shows for a pool: the hub derives the pool size from the cost it sees.
+  // The owner types the "% used" Cursor shows for a pool: the hub derives the pool size from the cost it sees.
   app.post("/api/cursor/calibrate", async (c) => {
     if (!deps.cursor) return c.json({ error: "Cursor not configured" }, 400);
     const b = await c.req.json().catch(() => ({}));
@@ -203,9 +204,9 @@ export function createApp(deps: AppDeps) {
     let flushed = 0;
     if (typeof body.deliver === "boolean") {
       flushed = await deps.chat.setDeliver(account, body.deliver);
-      // Pausing a Cursor agent also stops its running run at the next safe step (Davide's stop wins).
+      // Pausing a Cursor agent also stops its running run at the next safe step (the owner's stop wins).
       if (ch.transport === "cursor" && !body.deliver) await deps.cursor?.stopRunning(account).catch(() => null);
-      await deps.chat.post({ author: "davide", kind: "system", text: `${ch.label} ${body.deliver ? `resumed${flushed ? `: ${flushed} queued message(s) delivered` : ""}` : "paused: messages for it will wait in the queue"}.` });
+      await deps.chat.post({ author: OWNER, kind: "system", text: `${ch.label} ${body.deliver ? `resumed${flushed ? `: ${flushed} queued message(s) delivered` : ""}` : "paused: messages for it will wait in the queue"}.` });
     }
     return c.json({ ok: true, flushed });
   });
@@ -576,7 +577,7 @@ export function createApp(deps: AppDeps) {
         <p class="muted">Local Claude Code usage goes to <code>claude-code-local</code> unless a project folder is linked to an agent (folder names as in <code>~/.claude/projects</code>).</p>
         <form class="inline" method="post" action="/agents/link">
           <select name="agent">{agents.map((a) => <option>{a.name}</option>)}</select>
-          <input name="external_id" placeholder="claude-code:project:C--Users-david-Documents-…" required style="min-width:360px" />
+          <input name="external_id" placeholder="claude-code:project:C--Users-me-projects-…" required style="min-width:360px" />
           <button>Link</button>
         </form>
         <p class="muted">Grok bots are registered automatically the first time they post a CLAIM/CHECKPOINT/DONE or a <code>```hub</code> block on Linear.</p>

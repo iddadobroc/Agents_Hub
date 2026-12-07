@@ -1,5 +1,5 @@
 /**
- * Quality trend from the orchestrator's review samples (Davide, 25 Nov 2026): per week and per bot, how many sampled
+ * Quality trend from the orchestrator's review samples: per week and per bot, how many sampled
  * items were correct, minor issues or wrong, and which error categories recur. Shows whether corrections and Traps
  * actually reduce the same mistakes over time.
  */

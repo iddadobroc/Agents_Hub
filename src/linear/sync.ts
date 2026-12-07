@@ -10,7 +10,7 @@ export const LIVE_WINDOW_MS = 30 * 60e3;
 
 /**
  * Bots that work through Linear are identified by Bot ID + account: two Grok accounts can run different bots with
- * the same Bot ID (e.g. grok-davide-founders on davide.corbo and on davide-2). The account is the Linear user that
+ * the same Bot ID (e.g. grok-owner-founders on owner and on owner-2). The account is the Linear user that
  * posts the comment. Claude agents keep their hub name (they post through the owner's own Linear user).
  */
 export function qualifiedName(botId: string, authorEmail: string | null | undefined): string {

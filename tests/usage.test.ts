@@ -52,7 +52,7 @@ describe("Claude plan limits", () => {
 describe("session kinds", () => {
   it("classifies orchestrator-folder sessions by their first prompt", () => {
     expect(sessionKind("<scheduled-task name=\"agents-hub-fleet-review\">", "claude-orchestrator")).toBe("review");
-    expect(sessionKind("You are claude-orchestrator, answering in the Agents Hub chat (Davide's…", "claude-orchestrator")).toBe("chat");
+    expect(sessionKind("You are claude-orchestrator, answering in the Agents Hub chat (Owner's…", "claude-orchestrator")).toBe("chat");
     expect(sessionKind("Vorrei realizzare una piattaforma", "claude-orchestrator")).toBe("orchestrator");
     expect(sessionKind("anything", "claude-code-local")).toBe("other");
     expect(sessionKind("anything", "claude-founders-1")).toBe("worker");
@@ -60,7 +60,7 @@ describe("session kinds", () => {
 });
 
 describe("delivery check", () => {
-  it("checks a fresh DONE of Davide's bot once, on Opus 5.5, and waits while the 5-hour limit is high", async () => {
+  it("checks a fresh DONE of Owner's bot once, on Opus 5.5, and waits while the 5-hour limit is high", async () => {
     const { Hub } = await import("../src/core/hub.js");
     const { DeliveryChecker } = await import("../src/review/delivery-check.js");
     const { saveLimits } = await import("../src/usage/claude-limits.js");
@@ -72,7 +72,7 @@ describe("delivery check", () => {
       exec: async (args) => { calls.push(args); return RESULT; },
     });
     await checker.start(1e9);
-    const bot = await hub.ensureAgent("grok-davide-founders@owner-2", { kind: "grok" } as any);
+    const bot = await hub.ensureAgent("grok-owner-founders@owner-2", { kind: "grok" } as any);
     await db.query(`UPDATE agents SET account = 'owner-2@example.com' WHERE id = $1`, [bot.id]);
     const other = await hub.ensureAgent("grok-colleague-founders@colleague", { kind: "grok" } as any);
 

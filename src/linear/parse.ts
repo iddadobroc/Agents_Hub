@@ -2,8 +2,8 @@
  * Turns Linear comments into hub actions. Two inputs are understood:
  *  1. Structured ```hub fenced JSON blocks (the protocol we ask bots to use).
  *  2. The free-form markers Grok bots already write today, e.g.
- *     "**CLAIM** — Bot ID: grok-davide-founders-2 …", "CHECKPOINT 2/3 | Bot ID: …", "**DONE — UK Wave 2A batch 02** | Bot ID: …",
- *     "Checkpoint 1 — grok-davide-founders-2, rows 1–5 done.", "**Claim — grok-davide-founders-2 (Founders Bot 2)**".
+ *     "**CLAIM** — Bot ID: grok-owner-founders-2 …", "CHECKPOINT 2/3 | Bot ID: …", "**DONE — UK Wave 2A batch 02** | Bot ID: …",
+ *     "Checkpoint 1 — grok-owner-founders-2, rows 1–5 done.", "**Claim — grok-owner-founders-2 (Founders Bot 2)**".
  */
 
 export type HubAction =
@@ -247,9 +247,9 @@ function normaliseBlock(raw: any, defaultAgent: string | null): HubAction | { er
       if (!raw.key || !raw.value) return { error: "remember needs key and value" };
       return { type: "remember", agent, scope: raw.scope, key: String(raw.key), value: String(raw.value), kind: raw.kind };
     case "decision": {
-      // A question for Davide's decisions queue (Mission Control). Options: [{key,label,detail}] or plain strings.
+      // A question for the owner's decisions queue (Mission Control). Options: [{key,label,detail}] or plain strings.
       const title = String(raw.title ?? raw.question ?? "").trim();
-      if (!title) return { error: "decision needs a title (the question for Davide)" };
+      if (!title) return { error: "decision needs a title (the question for the owner)" };
       const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown) => typeof o === "string" || (o && typeof o === "object")) : undefined;
       const links = Array.isArray(raw.links) ? raw.links.filter((l: any) => l && typeof l.url === "string").map((l: any) => ({ label: String(l.label ?? l.url), url: String(l.url) })) : undefined;
       return { type: "decision", agent, title, context: raw.context != null ? String(raw.context) : undefined, options, links,
