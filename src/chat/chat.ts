@@ -8,7 +8,7 @@
  */
 import type { Hub } from "../core/hub.js";
 import { json } from "../core/util.js";
-import { isHubDirective } from "../linear/parse.js";
+import { findBotId, isHubDirective } from "../linear/parse.js";
 import type { TicketRouter } from "./assign.js";
 import { OWNER, OWNER_NAME } from "../core/owner.js";
 
@@ -24,9 +24,15 @@ export interface ChatMessage {
   source: string;
   meta?: Record<string, unknown>;
 }
-/** transport "linear" = Grok orchestrator on a channel ticket; "cursor" = Cursor Cloud Agent (account = its Bot ID). */
+/**
+ * transport "linear" = Grok orchestrator on a channel ticket; "cursor" = Cursor Cloud Agent (account = its Bot ID);
+ * "linear-bot" = a bot with no API that reads its own channel ticket (ChatGPT Dot; account = its Bot ID). It posts as the
+ * owner's Linear user, so its replies are recognised by their `Bot ID:` line.
+ */
 export interface Channel { account: string; label: string; ticket: string | null; deliver: boolean; transport?: string }
 export type Delivery = ChatMessage["deliveries"][string];
+/** Bots that only get chat messages that name them: an "everyone" message would spend their quota for nothing. */
+export const NAMED_ONLY = new Set(["cursor", "linear-bot"]);
 /** Sends a chat message to a Cursor bot (src/cursor/bridge.ts). */
 export interface CursorTransport { deliver(msg: ChatMessage, ch: Channel, from: string, to: string): Promise<Delivery> }
 
@@ -85,7 +91,7 @@ export class Chat {
     return this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver, transport FROM chat_channels ORDER BY transport DESC, label`);
   }
 
-  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean; transport?: "linear" | "cursor" }) {
+  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean; transport?: "linear" | "cursor" | "linear-bot" }) {
     await this.hub.db.query(
       `INSERT INTO chat_channels (account, label, ticket, deliver, transport) VALUES ($1,$2,$3,COALESCE($4,true),COALESCE($5,'linear'))
        ON CONFLICT (account) DO UPDATE SET label = EXCLUDED.label, ticket = COALESCE(EXCLUDED.ticket, chat_channels.ticket),
@@ -167,8 +173,8 @@ export class Chat {
     // A message that came from Linear is already on its channel ticket: it is never posted back, and reaches
     // another Grok only when it names it explicitly (prevents echo loops).
     if (msg.source === "linear") return channels.filter((c) => msg.recipients.includes(c.account) && c.account !== msg.author);
-    // Cursor bots only get messages that name them: an "everyone" message would start a paid agent run for nothing.
-    const targets = msg.recipients.length ? channels.filter((c) => msg.recipients.includes(c.account)) : channels.filter((c) => c.transport !== "cursor");
+    // Cursor bots and Dots only get messages that name them: an "everyone" message would spend their quota for nothing.
+    const targets = msg.recipients.length ? channels.filter((c) => msg.recipients.includes(c.account)) : channels.filter((c) => !NAMED_ONLY.has(c.transport ?? "linear"));
     // A Grok's message reaches the other Grok only when it names it explicitly.
     return targets.filter((c) => c.account !== msg.author && (msg.author_kind !== "grok" || msg.recipients.includes(c.account)));
   }
@@ -327,7 +333,7 @@ export class Chat {
     if (own.length) return null;
     const email = c.author_email.toLowerCase();
     let author: Participant, kind: ChatMessage["author_kind"];
-    if (email === ch.account) { author = ch.account; kind = "grok"; }
+    if (ch.transport === "linear-bot" ? findBotId(c.body) === ch.account : email === ch.account) { author = ch.account; kind = "grok"; }
     else if (myAccounts.includes(email)) { author = OWNER; kind = "human"; }
     else return null;
     const { recipients, text } = await this.parseMentions(c.body);

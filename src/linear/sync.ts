@@ -156,7 +156,10 @@ async function applyAction(hub: Hub, ticket: string, a: HubAction, ref: string, 
       // not to the Grok orchestrator of that Linear account.
       const botId = agent.name.split("@")[0];
       const [cursorCh] = await hub.db.query(`SELECT account FROM chat_channels WHERE account = $1 AND transport = 'cursor'`, [botId]);
-      const r = await fileDecision(hub, { askedBy: agent.name, account: cursorCh ? botId : authorEmail ?? null, ticket: a.ticket ?? ticket, title: a.title, context: a.context,
+      // Linear-only bots without a chat channel (ChatGPT Dots, gpt-*): no Grok orchestrator runs them, so the answer
+      // goes to Claude, which passes it on to the bot as a directive.
+      const account = cursorCh ? botId : agent.kind === "gpt" ? null : authorEmail ?? null;
+      const r = await fileDecision(hub, { askedBy: agent.name, account, ticket: a.ticket ?? ticket, title: a.title, context: a.context,
         options: a.options as any, recommended: a.recommended, links: a.links, category: a.category, priority: a.priority,
         dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null, sourceRef: ref,
         kind: a.kind, owner: a.owner, followUp: a.follow_up });

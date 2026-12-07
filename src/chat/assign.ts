@@ -86,6 +86,10 @@ export class TicketRouter {
       const b = this.opts.cursorBots.find((x) => x.id === ch.account);
       return b ? { target: { account: b.account, label: b.id, name: ch.label } } : {};
     }
+    if (ch.transport === "linear-bot") {
+      const t = await this.linearBotTarget(ch);
+      return t ? { target: t } : {};
+    }
     const known = await this.grokBots(ch);
     const named = new Set<string>();
     for (const m of msg.text.matchAll(LABEL_IN_TEXT_RE)) named.add(m[0].toLowerCase());
@@ -102,11 +106,20 @@ export class TicketRouter {
     const l = label.trim().toLowerCase();
     const c = this.opts.cursorBots.find((b) => b.id === l);
     if (c) return { account: c.account, label: c.id, name: c.display };
-    for (const ch of channels.filter((x) => x.transport !== "cursor")) {
+    const lb = channels.find((x) => x.transport === "linear-bot" && x.account === l);
+    if (lb) return this.linearBotTarget(lb);
+    for (const ch of channels.filter((x) => x.transport !== "cursor" && x.transport !== "linear-bot")) {
       const bot = (await this.grokBots(ch)).find((b) => b.label === l);
       if (bot) return { account: ch.account, label: bot.label, name: bot.display || bot.label };
     }
     return null;
+  }
+
+  /** A Linear-only bot with a chat channel (ChatGPT Dot): label = its Bot ID, assignee = the Linear user it posts as. */
+  private async linearBotTarget(ch: Channel): Promise<Target | null> {
+    const [a] = await this.hub.db.query<{ account: string }>(
+      `SELECT account FROM agents WHERE linear_label = $1 AND account IS NOT NULL ORDER BY last_seen_at DESC NULLS LAST LIMIT 1`, [ch.account]);
+    return a ? { account: a.account, label: ch.account, name: ch.label } : null;
   }
 
   /** Set assignee + bot label on one ticket (Todo/Backlog only). */

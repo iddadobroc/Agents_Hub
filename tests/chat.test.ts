@@ -57,6 +57,20 @@ describe("chat delivery", () => {
     expect(wakes).toHaveLength(1); // only Owner's message wakes the Grok
   });
 
+  it("a Linear-only bot (Dot) gets only messages that name it, and its replies are recognised by the Bot ID line", async () => {
+    await chat.setChannel({ account: "gpt-owner-dot", label: "Dot", ticket: "BOT-1003", transport: "linear-bot" });
+    await chat.post({ author: "owner", kind: "human", text: "Morning everyone." });
+    expect(posted.map((p) => p.ticket)).toEqual(["BOT-1002"]); // Grok2 only: Dot is not in "everyone"
+    const m = (await chat.post({ author: "owner", kind: "human", text: "Dot, start BOT-3020.", recipients: await chat.resolveRecipients(["dot"]) }))!;
+    expect(posted.at(-1)!.ticket).toBe("BOT-1003");
+    expect(m.deliveries["gpt-owner-dot"]).toMatchObject({ status: "posted" });
+    // Dot posts as the owner's Linear user: the Bot ID line makes it Dot's message, not the owner's.
+    const reply = await chat.ingestLinearComment("BOT-1003", { id: "d1", body: "Bot ID: gpt-owner-dot\n@claude BOT-3020 claimed, starting row 1.", created_at: new Date().toISOString(), author_email: A1 }, [A1, A2]);
+    expect(reply).toMatchObject({ author: "gpt-owner-dot", author_kind: "grok", recipients: ["claude"], text: "BOT-3020 claimed, starting row 1." });
+    const owner = await chat.ingestLinearComment("BOT-1003", { id: "d2", body: "Thanks, go on.", created_at: new Date().toISOString(), author_email: A1 }, [A1, A2]);
+    expect(owner).toMatchObject({ author: "owner", author_kind: "human" });
+  });
+
   it("sends a held message on Send now", async () => {
     const m = (await chat.post({ author: "claude", kind: "claude", text: "Digest.", recipients: await chat.resolveRecipients(["grok2"]), hold: true }))!;
     expect(await chat.sendHeld(m.id)).toBe(1);

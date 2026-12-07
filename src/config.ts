@@ -24,6 +24,22 @@ function cursorBots(): { id: string; label: string; display: string; model: stri
   }
 }
 
+/**
+ * Linear-only bots with a chat channel (ChatGPT Dots), as a JSON array in LINEAR_BOTS (kept in .env), e.g.
+ * [{"id":"gpt-owner-dot","label":"Dot","ticket":"BOT-123"}]: chat messages for them are posted on their channel ticket.
+ */
+function linearBots(): { id: string; label: string; ticket: string }[] {
+  const raw = process.env.LINEAR_BOTS;
+  if (!raw) return [];
+  try {
+    return (JSON.parse(raw) as Record<string, unknown>[]).filter((b) => b.id && b.ticket)
+      .map((b) => ({ id: String(b.id).toLowerCase(), label: String(b.label ?? b.id), ticket: String(b.ticket).toUpperCase() }));
+  } catch (e) {
+    console.error("[config] LINEAR_BOTS is not valid JSON:", (e as Error).message);
+    return [];
+  }
+}
+
 /** The hub's human owner: chat handle (participant id, also @handle in the chat), display name, Grok bot label prefix. */
 function owner() {
   const handle = (process.env.OWNER_HANDLE || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "") || "owner";
@@ -114,6 +130,7 @@ export const config = {
      */
     bots: cursorBots(),
   },
+  linearBots: linearBots(),
   /** Default claim lifetime when an agent does not pass one. */
   defaultClaimTtlMinutes: 120,
 };

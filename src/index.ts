@@ -53,6 +53,11 @@ for (const ch of await chat.channels()) {
   const wh = config.webhooks(ch.label);
   if (wh) { chat.webhooks[ch.account] = wh; console.log(`[chat] ${ch.label} wake-up webhook configured`); }
 }
+// Linear-only bots with a chat channel (ChatGPT Dot): messages go to their channel ticket, replies come back by Bot ID.
+for (const b of config.linearBots) {
+  await chat.setChannel({ account: b.id, label: b.label, ticket: b.ticket, transport: "linear-bot" });
+  console.log(`[chat] ${b.label} (${b.id}) channel on ${b.ticket}`);
+}
 // Cursor Cloud Agents (Neon, Grok 4.7): chat channel, replies, usage and directive steering through the API.
 const cursor = config.cursor.apiKey ? new CursorBridge(hub, chat, { ...config.cursor }) : null;
 if (cursor) {

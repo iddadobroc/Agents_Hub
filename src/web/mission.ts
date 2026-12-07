@@ -438,7 +438,7 @@ function renderOrchs() {
   // Don't rebuild the cards while a menu on them is open (it would close under the cursor).
   if (document.activeElement && document.activeElement.tagName === "SELECT" && el.contains(document.activeElement)) return;
   // Cursor agents (Neon, Grok 4.7) are chat participants but not orchestrators: their card is under "Other agents".
-  const cards = live.orchestrators.filter((o) => o.transport !== "cursor").map((o) => {
+  const cards = live.orchestrators.filter((o) => o.transport !== "cursor" && o.transport !== "linear-bot").map((o) => {
     if (o.id === "claude") {
       const st = o.state === "thinking" ? 'Writing<span class="thinkdots"><b></b><b></b><b></b></span>' : o.state === "paused" ? '<b style="color:var(--warn)">Paused</b> · no automatic replies, review or checks' : o.state === "online" ? "Online · answers you and the Groks" : "Offline";
       const L = o.limits || {};
@@ -489,7 +489,40 @@ function renderOrchs() {
     });
     cards.push(card.cursor);
   }
+  // Dot GPT: ChatGPT Dots (gpt-* labels) work through Linear only. ChatGPT has no API: the hub can't wake them or read
+  // their usage, so the card shows their Linear activity, the items they report and a pause that holds directives.
+  const dots = live.bots.filter((b) => b.kind === "gpt" || /^gpt-/.test(b.label));
+  {
+    const working = dots.filter((b) => b.state === "working");
+    const paused = dots.filter((b) => b.status === "paused");
+    const last = dots.map((b) => b.last).filter(Boolean).sort((a, b) => new Date(b.ts) - new Date(a.ts))[0];
+    const items = dots.reduce((n, b) => n + (b.items_today || 0), 0);
+    const claims = dots.reduce((n, b) => n + (b.open_claims || 0), 0);
+    const dotCh = live.orchestrators.find((o) => o.transport === "linear-bot");
+    const chLine = dotCh && dotCh.channel_ticket ? 'Chat channel <a href="/tickets/' + esc(dotCh.channel_ticket) + '">' + esc(dotCh.channel_ticket) + "</a>" + (dotCh.deliver ? "" : ' · <b style="color:var(--warn)">chat paused</b>') : null;
+    const lines = dots.length ? [
+      "Label " + dots.map((b) => "<b>" + esc(b.label) + "</b>").join(", "),
+      chLine,
+      last ? "Last: " + (last.ticket ? '<a href="/tickets/' + esc(last.ticket) + '">' + esc(last.ticket) + "</a> · " : "") + esc(last.text) + " · " + ago(last.ts) : null,
+      "Items today <b>" + items + "</b>" + (claims ? " · " + claims + " claimed" : ""),
+      '<span style="color:var(--muted)">Usage: not exposed by ChatGPT (items only) · reached via Linear</span>',
+    ] : [chLine,'<span style="color:var(--muted)">Appears with its first Linear comment (<b>Bot ID: gpt-…</b>).</span>',
+      '<span style="color:var(--muted)">Usage: not exposed by ChatGPT (items only) · reached via Linear</span>'];
+    const actions = dots.map((b) => '<button class="btn" data-agent="' + esc(b.name) + '" data-status="' + (b.status === "paused" ? "active" : "paused") +
+      '" title="' + (b.status === "paused" ? "Resume: deliver held directives to " : "Pause: hold directives to ") + esc(b.display) + '">' + (b.status === "paused" ? "Resume" : "Pause") + (dots.length > 1 ? " " + esc(b.display) : "") + "</button>");
+    cards.push(card({
+      ava: '<div class="ava" style="background:#111;font-size:.75em;box-shadow:inset 0 0 0 3px #10a37f">Dot</div>', dot: working.length ? "online" : "idle", name: "Dot GPT",
+      role: "ChatGPT Dot · Linear only",
+      status: paused.length ? '<b style="color:var(--warn)">Paused</b>' : working.length ? "Working" : dots.length ? "Idle" : "Waiting for first comment",
+      lines, actions,
+    }));
+  }
   el.innerHTML = cards.join("");
+  el.querySelectorAll("button[data-agent]").forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    await fetch("/api/agents/" + encodeURIComponent(b.dataset.agent) + "/status", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: b.dataset.status }) });
+    refresh();
+  });
   // Usage & Billing panels go below the cards (full width), not inside the cards grid.
   document.getElementById("gpanels").innerHTML = live.orchestrators.filter((o) => openBilling.has(o.id) && o.usage_panel).map(grokPanel).join("");
   const gm = document.getElementById("grokmodel"), ge = document.getElementById("grokeffort");
@@ -803,7 +836,7 @@ function renderDecisions() {
   if (sig === dqSig) return;
   dqSig = sig;
   const open = q.open.filter((d) => dqMatches(d));
-  const sources = [["all", "All"], ["todo", "To-dos"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport !== "cursor").map((o) => [o.id, o.name])];
+  const sources = [["all", "All"], ["todo", "To-dos"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport !== "cursor" && o.transport !== "linear-bot").map((o) => [o.id, o.name])];
   const counts = Object.fromEntries(sources.map(([k]) => [k, q.open.filter((d) => dqMatches(d, k)).length]));
   const nTodo = q.open.filter((d) => d.kind === "task").length, nDec = q.open.length - nTodo;
   const waiting = [nDec ? nDec + " decision" + (nDec === 1 ? "" : "s") : "", nTodo ? nTodo + " to-do" + (nTodo === 1 ? "" : "s") : ""].filter(Boolean).join(" · ");

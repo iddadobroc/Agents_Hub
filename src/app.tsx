@@ -187,6 +187,22 @@ export function createApp(deps: AppDeps) {
     return size ? c.json({ ok: true, size_usd: size }) : c.json({ error: "No cost seen yet in this pool: calibrate after the bot has run." }, 400);
   });
 
+  // Pause / resume a Linear-only bot from Mission Control (Dot GPT card): same effect as set_agent over MCP.
+  app.post("/api/agents/:name/status", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const status = body.status === "paused" ? "paused" : body.status === "active" ? "active" : null;
+    if (!status) return c.json({ error: "status must be paused or active" }, 400);
+    const target = await hub.agentByName(decodeURIComponent(c.req.param("name")));
+    if (!target) return c.json({ error: "unknown agent" }, 404);
+    await hub.updateAgent(target.id, { status });
+    await hub.addEvent({ agentId: null, type: "note", body: `${OWNER_NAME} ${status === "paused" ? "paused" : "resumed"} ${target.name} from Mission Control` });
+    await hub.issueDirective({
+      from: null, toAgentId: target.id, ticket: await hub.currentTicketOf(target.id), kind: status === "paused" ? "pause" : "resume",
+      text: status === "paused" ? `Paused by ${OWNER_NAME}. Post a checkpoint and stop.` : `Resumed by ${OWNER_NAME}.`,
+    });
+    return c.json({ ok: true, status });
+  });
+
   app.post("/api/chat/:id/send", async (c) => {
     if (!deps.chat) return c.json({ error: "chat not enabled" }, 400);
     const sent = await deps.chat.sendHeld(Number(c.req.param("id")));

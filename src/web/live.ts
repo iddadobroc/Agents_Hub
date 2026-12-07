@@ -132,7 +132,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       const queued = messages.filter((m) => m.deliveries?.[c.account]?.status === "queued").length;
       return {
         id: c.account, name: c.label, transport: c.transport ?? "linear",
-        role: c.transport === "cursor" ? `Cursor agent · ${c.account}` : `Grok orchestrator · ${c.account.split("@")[0]}`,
+        role: c.transport === "cursor" ? `Cursor agent · ${c.account}` : c.transport === "linear-bot" ? `Linear bot · ${c.account}` : `Grok orchestrator · ${c.account.split("@")[0]}`,
         state: !c.deliver ? "paused" : !c.ticket ? "offline" : lm && Date.now() - new Date(lm.ts).getTime() < 20 * 60e3 ? "online" : "idle",
         channel_ticket: c.ticket, deliver: c.deliver, queued,
         quota: u ? { weekly_used_pct: u.weekly_used_pct, resets_at: u.resets_at, on_demand_usd: u.on_demand_usd, reported_at: u.reported_at,

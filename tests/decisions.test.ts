@@ -71,6 +71,19 @@ describe("decisions queue", () => {
     expect((await listDecisions(hub, { status: ["done"] }))[0]).toMatchObject({ id: d.id, done_note: "created fluentit" });
   });
 
+  it("a ChatGPT Dot (gpt-*) asks with a hub block; the answer goes to Claude, not to the Grok channel of its Linear user", async () => {
+    const block = { type: "decision", title: "Split acme into two profiles?", options: ["Split", "Leave"] };
+    await ingestIssue(hub, { ...issue("BOTDEV-9", [{ id: "g1", body: "Bot ID: gpt-owner-dot\n```hub\n" + JSON.stringify(block) + "\n```",
+      created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]), labels: ["gpt-owner-dot"] });
+    const [d] = await listDecisions(hub);
+    expect(d).toMatchObject({ asked_by: "gpt-owner-dot@owner", account: null, ticket: "BOTDEV-9" });
+    const seen: any[] = [];
+    chat.onMessage = (m) => { seen.push(m); };
+    await decide(hub, chat, d.id, "a");
+    expect(posted).toEqual([]);
+    expect(seen[0]).toMatchObject({ recipients: ["claude"] });
+  });
+
   it("dedupes repeated questions, dismisses with a note to the asker, and gives default options", async () => {
     const a = await fileDecision(hub, { askedBy: "claude-orchestrator", title: "Account 2 is idle: give it work?", dedupeKey: "idle-account-2" });
     const b = await fileDecision(hub, { askedBy: "claude-orchestrator", title: "Account 2 is idle: give it work?", context: "still idle", dedupeKey: "idle-account-2" });
