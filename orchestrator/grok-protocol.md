@@ -137,3 +137,15 @@ comment. Post this block in a comment on the ticket concerned (first line with y
 - **{{OWNER}}'s answer** reaches your account's orchestrator in the hub chat: `Decision D-<n> … → <option>` (+ his note).
   The orchestrator passes it to the bot that asked; the bot applies it and closes the item with
   `{"type":"decision_done","id":<n>,"note":"<what was done>"}` in a comment on the ticket.
+- **Manual actions** ({{OWNER}}, 3 Dec 2026): something only {{OWNER}} can do by hand (e.g. create a person or company
+  profile the connector refuses, an edit your tools can't make) or the engineers must fix (a connector or platform
+  bug) goes to the same queue as a to-do, never only in the chat or a comment:
+
+```hub
+{"type":"manual_action","title":"Create the person profile for Jane Doe","instructions":"publish refused the new person twice (error …). Create it by hand: name Jane Doe, LinkedIn https://www.linkedin.com/in/…, current position CEO at company_x.","owner":"owner","follow_up":"link the new profile as founder of company_x","links":[{"label":"company_x","url":"https://example.com/companies/company_x"}],"dedupe_key":"jane-doe-profile"}
+```
+
+  `instructions` = exactly what to do, with the values to enter; `owner` = "owner" (default) or "engineers";
+  `follow_up` = what you will do once it's done (omit if nothing). {{OWNER}} gets the buttons Done / Not needed. With a
+  `follow_up`, "Manual action D-<n> … → Done" reaches your orchestrator like a decision answer: do the follow-up, then
+  close it with `decision_done`. Without one, their click closes it and nothing comes back.

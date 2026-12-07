@@ -235,6 +235,13 @@ CREATE TABLE IF NOT EXISTS decisions (
   source_ref    TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS decisions_status_idx ON decisions (status, created_at DESC);
+-- Manual actions: things only the owner (by hand) or the engineers can do, e.g. creating a profile
+-- the bots can't create. Same queue, buttons "Done" / "Not needed"; follow_up = what the asker does after "Done".
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'decision';   -- decision | task
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS owner TEXT;                              -- task: owner | engineers
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS follow_up TEXT;
+-- Tasks filed before the owner was configurable carry the owner's old handle: normalise them.
+UPDATE decisions SET owner = 'owner' WHERE kind = 'task' AND owner IS NOT NULL AND owner <> 'owner' AND owner <> 'engineers';
 
 -- Cursor Cloud Agents (Neon, Grok 4.7). A chat channel can be delivered through the Cursor
 -- Cloud Agents API instead of a Linear ticket; every Cursor agent (one per batch / conversation) is tracked here.
@@ -253,3 +260,17 @@ CREATE TABLE IF NOT EXISTS cursor_agents (
   attributed       BOOLEAN NOT NULL DEFAULT false,  -- first prompt read to find the Bot ID
   usage_at         TIMESTAMPTZ                      -- agent updated_at when usage was last read
 );
+
+-- Bots told to skip an entity because another agent held it (live claim conflict). When the claim is released
+-- (release, DONE, ticket closed) or its lease ends, the hub tells each waiting bot it can claim it now.
+CREATE TABLE IF NOT EXISTS claim_waiters (
+  id            BIGSERIAL PRIMARY KEY,
+  agent_id      INT NOT NULL REFERENCES agents(id),
+  entity_key    TEXT NOT NULL,
+  ticket        TEXT,
+  held_by       TEXT,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at     TIMESTAMPTZ,                       -- notified, got the entity itself, ticket closed, or too old
+  directive_id  BIGINT                             -- the "free now" directive, when one was sent
+);
+CREATE UNIQUE INDEX IF NOT EXISTS claim_waiters_open_idx ON claim_waiters (agent_id, entity_key) WHERE closed_at IS NULL;

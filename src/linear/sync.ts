@@ -84,8 +84,11 @@ async function applyAction(hub: Hub, ticket: string, a: HubAction, ref: string, 
         await hub.issueDirective({
           from: null, toAgentId: agent.id, ticket, kind: "instruction",
           text: "Skip these entities, another agent already holds them:\n" +
-            r.conflicts.map((c) => `- ${c.entity_key}: held by ${c.held_by}${c.ticket ? ` on ${c.ticket}` : ""} until ${new Date(c.expires_at).toISOString().slice(0, 16)}Z`).join("\n"),
+            r.conflicts.map((c) => `- ${c.entity_key}: held by ${c.held_by}${c.ticket ? ` on ${c.ticket}` : ""} until ${new Date(c.expires_at).toISOString().slice(0, 16)}Z`).join("\n") +
+            "\nThe hub tells you here as soon as they are released.",
         });
+        // So the bot hears when they are free (release, DONE, ticket closed or lease end).
+        await hub.addClaimWaiters(agent.id, ticket, r.conflicts);
       }
       break;
     }
@@ -149,10 +152,16 @@ async function applyAction(hub: Hub, ticket: string, a: HubAction, ref: string, 
       }
       break;
     case "decision": {
-      const r = await fileDecision(hub, { askedBy: agent.name, account: authorEmail ?? null, ticket: a.ticket ?? ticket, title: a.title, context: a.context,
+      // Cursor bots post as the owner's Linear user: their answers go to their own chat channel (account = Bot ID),
+      // not to the Grok orchestrator of that Linear account.
+      const botId = agent.name.split("@")[0];
+      const [cursorCh] = await hub.db.query(`SELECT account FROM chat_channels WHERE account = $1 AND transport = 'cursor'`, [botId]);
+      const r = await fileDecision(hub, { askedBy: agent.name, account: cursorCh ? botId : authorEmail ?? null, ticket: a.ticket ?? ticket, title: a.title, context: a.context,
         options: a.options as any, recommended: a.recommended, links: a.links, category: a.category, priority: a.priority,
-        dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null, sourceRef: ref });
-      await hub.addEvent({ agentId: agent.id, ticket, type: "note", body: `${r.created ? "asked" : "updated"} decision D-${r.decision.id}: ${a.title}`, source: "linear", sourceRef: ref, ts: when });
+        dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null, sourceRef: ref,
+        kind: a.kind, owner: a.owner, followUp: a.follow_up });
+      const what = a.kind === "task" ? "manual action" : "decision";
+      await hub.addEvent({ agentId: agent.id, ticket, type: "note", body: `${r.created ? "asked" : "updated"} ${what} D-${r.decision.id}: ${a.title}`, source: "linear", sourceRef: ref, ts: when });
       break;
     }
     case "decision_done": {
@@ -252,6 +261,8 @@ export class LinearPoller {
         `INSERT INTO kv (key, value) VALUES ('linear:cursor', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
         [startedAt.toISOString()],
       );
+      // Leases that ended without a release: tell the bots waiting for those entities.
+      await this.hub.notifyFreedWaiters();
       this.lastRun = { at: startedAt, issues, applied };
     } catch (err) {
       this.lastRun = { at: startedAt, issues: 0, applied: 0, error: (err as Error).message };

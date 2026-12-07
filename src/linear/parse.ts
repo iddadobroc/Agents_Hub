@@ -18,7 +18,8 @@ export type HubAction =
   | { type: "ack"; agent: string; directive: number; note?: string }
   | { type: "remember"; agent: string; scope?: string; key: string; value: string; kind?: string }
   | { type: "decision"; agent: string; title: string; context?: string; options?: ({ key?: string; label: string; detail?: string } | string)[];
-      recommended?: string; links?: { label: string; url: string }[]; category?: string; priority?: string; ticket?: string; dedupe_key?: string }
+      recommended?: string; links?: { label: string; url: string }[]; category?: string; priority?: string; ticket?: string; dedupe_key?: string;
+      kind?: "decision" | "task"; owner?: "owner" | "engineers"; follow_up?: string }
   | { type: "decision_done"; agent: string; id: number; note?: string };
 
 export interface ParseResult {
@@ -114,7 +115,7 @@ export function parseComment(body: string, opts: { ticket: string; fallbackAgent
   return res;
 }
 
-const BLOCK_TYPES = new Set(["claim", "release", "checkpoint", "done", "blocked", "note", "usage", "account_usage", "ack", "remember", "decision", "decision_done"]);
+const BLOCK_TYPES = new Set(["claim", "release", "checkpoint", "done", "blocked", "note", "usage", "account_usage", "ack", "remember", "decision", "decision_done", "manual_action"]);
 const NULL_WORDS = /^(null|none|n\/a|na|-|—|–|not shown|not available|unknown)\b/i;
 
 /**
@@ -246,16 +247,22 @@ function normaliseBlock(raw: any, defaultAgent: string | null): HubAction | { er
     case "remember":
       if (!raw.key || !raw.value) return { error: "remember needs key and value" };
       return { type: "remember", agent, scope: raw.scope, key: String(raw.key), value: String(raw.value), kind: raw.kind };
+    case "manual_action":
     case "decision": {
       // A question for the owner's decisions queue (Mission Control). Options: [{key,label,detail}] or plain strings.
-      const title = String(raw.title ?? raw.question ?? "").trim();
-      if (!title) return { error: "decision needs a title (the question for the owner)" };
+      // manual_action (or kind "task") = a to-do only the owner (by hand) or the engineers can do: buttons Done / Not needed.
+      const task = raw.type === "manual_action" || raw.kind === "task";
+      const title = String(raw.title ?? raw.question ?? raw.action ?? "").trim();
+      if (!title) return { error: task ? "manual_action needs a title (the action for the owner)" : "decision needs a title (the question for the owner)" };
       const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown) => typeof o === "string" || (o && typeof o === "object")) : undefined;
       const links = Array.isArray(raw.links) ? raw.links.filter((l: any) => l && typeof l.url === "string").map((l: any) => ({ label: String(l.label ?? l.url), url: String(l.url) })) : undefined;
       return { type: "decision", agent, title, context: raw.context != null ? String(raw.context) : undefined, options, links,
         recommended: raw.recommended != null ? String(raw.recommended) : undefined, category: raw.category ? String(raw.category) : undefined,
         priority: raw.priority ? String(raw.priority) : undefined, ticket: raw.ticket ? String(raw.ticket) : undefined,
-        dedupe_key: raw.dedupe_key ? String(raw.dedupe_key) : undefined };
+        dedupe_key: raw.dedupe_key ? String(raw.dedupe_key) : undefined,
+        ...(task ? { kind: "task" as const, owner: raw.owner === "engineers" ? "engineers" as const : "owner" as const,
+          follow_up: raw.follow_up != null ? String(raw.follow_up) : undefined,
+          context: raw.instructions != null ? String(raw.instructions) : raw.context != null ? String(raw.context) : undefined } : {}) };
     }
     case "decision_done": {
       const id = Number(String(raw.id ?? raw.decision ?? "").replace(/^D-/i, ""));

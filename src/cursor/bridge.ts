@@ -400,16 +400,18 @@ export class CursorBridge implements CursorTransport {
       const byModel: Record<string, { cents: number; tokens: number; events: number }> = {};
       const pools: Record<PoolKey, number> = { other: 0, cursor: 0 };
       for (let page = 1; page <= 50; page++) {
-        const r = await call<{ usageEvents?: { model: string; tokenUsage?: { totalCents?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number } }[]; pagination?: { hasNextPage?: boolean } }>(
+        const r = await call<{ usageEvents?: UsageEvent[]; pagination?: { hasNextPage?: boolean } }>(
           "/teams/filtered-usage-events", { startDate: start.getTime(), endDate: Date.now(), email, page, pageSize: 1000 },
         );
         for (const e of r.usageEvents ?? []) {
+          const cents = poolCents(e);
+          if (cents == null) continue;
           const t = e.tokenUsage ?? {};
           const m = (byModel[e.model] ??= { cents: 0, tokens: 0, events: 0 });
-          m.cents += t.totalCents ?? 0;
+          m.cents += cents;
           m.tokens += (t.inputTokens ?? 0) + (t.outputTokens ?? 0) + (t.cacheReadTokens ?? 0) + (t.cacheWriteTokens ?? 0);
           m.events++;
-          pools[poolOf(e.model)] += (t.totalCents ?? 0) / 100;
+          pools[poolOf(e.model)] += cents / 100;
         }
         if (!r.pagination?.hasNextPage) break;
       }
@@ -454,6 +456,24 @@ export class CursorBridge implements CursorTransport {
 }
 
 export type PoolKey = "other" | "cursor";
+
+export interface UsageEvent {
+  model: string;
+  product?: string;
+  chargedCents?: number;
+  tokenUsage?: { totalCents?: number; inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+}
+/**
+ * Cents an Admin API usage event draws from the plan pools, or null when it doesn't count.
+ * Only product "cursor" (IDE + Cloud Agents) fills the pools: other products billed to the same user
+ * (e.g. "grok-bot", whose models grok-bot-* would otherwise land in "Cursor models") are not in Cursor's
+ * "Included usage". chargedCents is what Cursor bills against the pool (it differs from totalCents for some
+ * providers); totalCents only as a fallback.
+ */
+export function poolCents(e: UsageEvent): number | null {
+  if (e.product && e.product !== "cursor") return null;
+  return e.chargedCents ?? e.tokenUsage?.totalCents ?? 0;
+}
 /** Cursor's own models (Grok, Composer) draw on the "Cursor models" pool; every other provider on "Other models". */
 export function poolOf(model: string | null | undefined): PoolKey {
   return /^(grok|composer|cursor)/i.test(model ?? "") ? "cursor" : "other";

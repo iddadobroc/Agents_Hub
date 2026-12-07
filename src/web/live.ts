@@ -10,7 +10,7 @@ import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
 import { listDecisions, needsHumanTickets } from "../core/decisions.js";
 import type { CursorBridge } from "../cursor/bridge.js";
 import { config } from "../config.js";
-import { ORCHESTRATOR_AGENT, ORCHESTRATOR_LABEL, PREFIX_STRIP } from "../core/owner.js";
+import { BOT_PREFIX, ORCHESTRATOR_AGENT, ORCHESTRATOR_LABEL, PREFIX_STRIP } from "../core/owner.js";
 
 /** Linear link of a ticket, when LINEAR_WORKSPACE is set. */
 const issueUrl = (id: string | null | undefined) =>
@@ -67,7 +67,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
   const cursorBy = new Map(cursorUse.map((c) => [c.agent_id, c]));
   const accounts = fleet.accounts as any[];
 
-  const bots = (fleet.agents as any[])
+  const bots = foldLegacyGrokBots((fleet.agents as any[])
     .filter((a) => a.name !== "claude-code-local" && a.role !== "orchestrator" && !ORCHESTRATOR_AGENT.test(a.name))
     .map((a) => {
       const label = String(a.name).split("@")[0];
@@ -82,6 +82,8 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       let state: "working" | "finished" | "recent" | "idle" | "paused" | "throttled" | "account_paused" =
         a.open_claims > 0 && !closed ? "working"
         : closed && ageMin < 180 ? "finished"
+        // A usage report (the Grok orchestrator posts them for every bot on its channel ticket) isn't work.
+        : ev?.type === "usage" ? "idle"
         : ageMin < 20 ? "working" : ageMin < 180 ? "recent" : "idle";
       if (a.status === "paused") state = "paused";
       if (a.status === "throttled") state = "throttled";
@@ -97,7 +99,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
         cursor: cursorBy.get(a.id) ?? null,
         open_claims: a.open_claims,
       };
-    })
+    }), descriptions)
     .sort((x, y) => (x.account ?? "").localeCompare(y.account ?? "") || x.display.localeCompare(y.display));
 
   // Claude usage: plan limits (5-hour / weekly, as in Claude's "Your usage limits" card) and where the use goes,
@@ -274,4 +276,36 @@ async function decisionsLive(hub: Hub, channels: { account: string; label: strin
     needsHumanTickets(hub, hub.myAccounts),
   ]);
   return { open: open.map(shape), decided: decided.map(shape), closed: closed.map(shape), needs_human: needs.map((t: any) => ({ ...t, url: t.url || issueUrl(t.identifier) })) };
+}
+
+/**
+ * Account 2's bots got their own labels (<prefix>2-*); their older history sits under the account-1-style
+ * name on the same account (<prefix>-founders@<account-2>). On an account that has any <prefix>2-* bot, fold each
+ * <prefix>-* card into its <prefix>2-* twin: one card per bot, newest activity, claims and today's numbers summed.
+ */
+export function foldLegacyGrokBots<B extends { name: string; label: string; display: string; kind: string; account: string | null; state: string; last: { ts: Date | string } | null; items_today: number; share_today: number | null; open_claims: number }>(
+  bots: B[], descriptions: Record<string, string>,
+): B[] {
+  const newAccounts = new Set(bots.filter((b) => b.kind === "grok" && b.label.startsWith(`${BOT_PREFIX}2-`)).map((b) => b.account));
+  const out = new Map<string, B>();
+  const rank = (s: string) => ["working", "finished", "recent", "paused", "throttled", "account_paused", "idle"].indexOf(s);
+  for (const b of bots) {
+    const legacy = b.kind === "grok" && newAccounts.has(b.account) && b.label.startsWith(`${BOT_PREFIX}-`);
+    const label = legacy ? `${BOT_PREFIX}2-` + b.label.slice(BOT_PREFIX.length + 1) : b.label;
+    const key = `${label}@${b.account ?? ""}`;
+    const cur: B = legacy ? { ...b, label, name: b.name.replace(b.label, label), display: displayName(label, descriptions) } : b;
+    const prev = out.get(key);
+    if (!prev) { out.set(key, cur); continue; }
+    const t = (x: B) => (x.last ? new Date(x.last.ts).getTime() : 0);
+    const newest = t(cur) > t(prev) ? cur : prev;
+    const canonical = legacy ? prev : cur; // keep the <prefix>2-* name and status
+    out.set(key, {
+      ...canonical, last: newest.last,
+      state: canonical.state === "paused" || canonical.state === "throttled" ? canonical.state : rank(cur.state) < rank(prev.state) ? cur.state : prev.state,
+      items_today: prev.items_today + cur.items_today,
+      share_today: prev.share_today == null && cur.share_today == null ? null : (prev.share_today ?? 0) + (cur.share_today ?? 0),
+      open_claims: prev.open_claims + cur.open_claims,
+    });
+  }
+  return [...out.values()];
 }

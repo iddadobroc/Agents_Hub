@@ -337,8 +337,61 @@ export class Hub {
     const keys = rows.map((r) => r.entity_key);
     if (keys.length) {
       await this.addEvent({ agentId: agent.id, ticket: opts.ticket, type: "release", body: `released ${keys.length} entities`, entityKeys: keys, source: opts.source });
+      await this.notifyFreedWaiters(keys);
     }
     return keys;
+  }
+
+  /** Remember that a bot was told to skip these entities (live conflict), so it hears when they are free. */
+  async addClaimWaiters(agentId: number, ticket: string | null, conflicts: { entity_key: string; held_by: string }[]) {
+    for (const c of conflicts) {
+      await this.db.query(
+        `INSERT INTO claim_waiters (agent_id, entity_key, ticket, held_by) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (agent_id, entity_key) WHERE closed_at IS NULL
+         DO UPDATE SET ticket = COALESCE(EXCLUDED.ticket, claim_waiters.ticket), held_by = EXCLUDED.held_by`,
+        [agentId, c.entity_key, ticket?.toUpperCase() ?? null, c.held_by],
+      );
+    }
+  }
+
+  /**
+   * Tell bots waiting on entities that are no longer held (released, or lease ended) that they can claim them now:
+   * one directive per bot and ticket. `keys` limits the check (after a release); without it every open waiter is
+   * checked (periodic sweep, catches lease expiry). Waiters older than 24h are dropped silently.
+   */
+  async notifyFreedWaiters(keys?: string[]): Promise<number> {
+    await this.db.query(`UPDATE claim_waiters SET closed_at = now() WHERE closed_at IS NULL AND created_at < now() - interval '24 hours'`);
+    const rows = await this.db.query<{ id: number; agent_id: number; entity_key: string; ticket: string | null; holder_id: number | null; last_by: string | null; last_released: Date | null }>(
+      `SELECT w.id, w.agent_id, w.entity_key, w.ticket,
+              (SELECT c.agent_id FROM claims c WHERE c.entity_key = w.entity_key AND c.released_at IS NULL AND c.expires_at > now() LIMIT 1) AS holder_id,
+              l.name AS last_by, l.released_at AS last_released
+       FROM claim_waiters w
+       LEFT JOIN LATERAL (SELECT a.name, c.released_at FROM claims c JOIN agents a ON a.id = c.agent_id
+                          WHERE c.entity_key = w.entity_key ORDER BY c.claimed_at DESC LIMIT 1) l ON true
+       WHERE w.closed_at IS NULL ${keys ? "AND w.entity_key IN (SELECT jsonb_array_elements_text($1::jsonb))" : ""}`,
+      keys ? [json(keys)] : [],
+    );
+    // The waiter got the entity itself in the meantime: nothing to tell.
+    const own = rows.filter((r) => r.holder_id != null && Number(r.holder_id) === Number(r.agent_id)).map((r) => r.id);
+    if (own.length) await this.db.query(`UPDATE claim_waiters SET closed_at = now() WHERE id = ANY($1)`, [own]);
+    const free = rows.filter((r) => r.holder_id == null);
+    const groups = new Map<string, typeof free>();
+    for (const r of free) {
+      const k = `${r.agent_id}|${r.ticket ?? ""}`;
+      groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    let sent = 0;
+    for (const items of groups.values()) {
+      const { agent_id, ticket } = items[0];
+      const lines = items.map((r) => `- ${r.entity_key} (${r.last_by ? (r.last_released ? `released by ${r.last_by}` : `lease of ${r.last_by} ended`) : "released"})`);
+      const d = await this.issueDirective({
+        from: null, toAgentId: Number(agent_id), ticket, kind: "instruction",
+        text: `These entities you were told to skip are free now: claim them and continue.\n${lines.join("\n")}`,
+      });
+      await this.db.query(`UPDATE claim_waiters SET closed_at = now(), directive_id = $2 WHERE id = ANY($1)`, [items.map((r) => r.id), d.id]);
+      sent++;
+    }
+    return sent;
   }
 
   /** Renew every open claim the agent holds (call it at each checkpoint). */
@@ -354,14 +407,17 @@ export class Hub {
 
   /** Release every claim on a ticket that reached a terminal Linear state (Done, Canceled, Duplicate). */
   async releaseTicketClaims(ticket: string): Promise<number> {
-    const rows = await this.db.query(
-      `UPDATE claims SET released_at = now() WHERE ticket = $1 AND released_at IS NULL RETURNING id`, [ticket.toUpperCase()],
+    // Bots waiting for entities on behalf of this ticket can no longer use them.
+    await this.db.query(`UPDATE claim_waiters SET closed_at = now() WHERE ticket = $1 AND closed_at IS NULL`, [ticket.toUpperCase()]);
+    const rows = await this.db.query<{ entity_key: string }>(
+      `UPDATE claims SET released_at = now() WHERE ticket = $1 AND released_at IS NULL RETURNING entity_key`, [ticket.toUpperCase()],
     );
     if (rows.length) {
       await this.addEvent({ agentId: null, ticket, type: "release", body: `ticket closed: released ${rows.length} claims`, source: "system" });
     }
     // Directives about a closed ticket can no longer be acted on.
     await this.db.query(`UPDATE directives SET status = 'done' WHERE ticket = $1 AND status = 'open'`, [ticket.toUpperCase()]);
+    if (rows.length) await this.notifyFreedWaiters(rows.map((r) => r.entity_key));
     return rows.length;
   }
 

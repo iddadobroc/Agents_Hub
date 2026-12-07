@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { openDb, type Db } from "../src/db/client.js";
 import { Hub } from "../src/core/hub.js";
 import { Chat } from "../src/chat/chat.js";
-import { ClaudeRunner } from "../src/chat/runner.js";
+import { ClaudeRunner, chatToolsFor, OWNER_EXTRA_TOOLS } from "../src/chat/runner.js";
 import { ingestIssue } from "../src/linear/sync.js";
 import { createApp } from "../src/app.js";
 import type { LinearIssue } from "../src/linear/client.js";
@@ -172,6 +172,18 @@ describe("Linear → chat", () => {
 });
 
 describe("Claude runner", () => {
+  it("gives the Slack/Drive/Sheets/Slite tier only to runs started by the owner, read-only BigQuery to all", () => {
+    const bq = "mcp__claude_ai_Google_Cloud_BigQuery__execute_sql_readonly";
+    const slackPrivate = "mcp__claude_ai_Slack__slack_search_public_and_private";
+    expect(chatToolsFor(true)).toContain(bq);
+    expect(chatToolsFor(true)).not.toContain(slackPrivate);
+    expect(chatToolsFor(true).some((t) => OWNER_EXTRA_TOOLS.includes(t))).toBe(false);
+    expect(chatToolsFor(false)).toEqual(expect.arrayContaining([bq, slackPrivate]));
+    // Never sending on Slack, never shell/file edits.
+    expect(chatToolsFor(false)).not.toContain("mcp__claude_ai_Slack__slack_send_message");
+    expect(chatToolsFor(false).some((t) => ["Edit", "Write", "Bash"].includes(t))).toBe(false);
+  });
+
   it("answers Owner's messages and Groks that tag @claude, with the configured model and hub tools", async () => {
     const calls: string[][] = [];
     const runner = new ClaudeRunner(hub, chat, {

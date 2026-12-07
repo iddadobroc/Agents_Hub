@@ -7,6 +7,7 @@ import { createApp } from "../src/app.js";
 import { fileDecision, decide, dismiss, closeDecision, listDecisions, normaliseOptions } from "../src/core/decisions.js";
 import { qualityByWeek, weeklyTotals } from "../src/review/quality.js";
 import type { LinearIssue } from "../src/linear/client.js";
+import { OWNER_NAME } from "../src/core/owner.js";
 
 const A1 = "owner@example.com", A2 = "owner-2@example.com";
 let db: Db, hub: Hub, chat: Chat;
@@ -83,6 +84,56 @@ describe("decisions queue", () => {
     chat.onMessage = (m) => { seen.push(m); };
     expect((await dismiss(hub, chat, a.decision.id, "not now")).status).toBe("dismissed");
     expect(seen[0].text).toContain("dismissed it: no action needed");
+  });
+
+  it("manual actions: Done without follow-up closes silently; with follow-up it goes back to the asker; Not needed", async () => {
+    const seen: any[] = [];
+    chat.onMessage = (m) => { seen.push(m); };
+    const { decision: t1 } = await fileDecision(hub, { askedBy: "claude-orchestrator", kind: "task", title: "Create the profile for Jane Roe", context: "publish refused it" });
+    expect(t1).toMatchObject({ kind: "task", owner: "owner", category: "manual", recommended: "done", follow_up: null });
+    expect(t1.options.map((o) => o.key)).toEqual(["done"]);
+    const d1 = await decide(hub, chat, t1.id, "done", "created jane_roe_1");
+    expect(d1).toMatchObject({ status: "done", done_note: `Done, by ${OWNER_NAME}: created jane_roe_1` });
+    expect(seen).toHaveLength(0);
+
+    const { decision: t2 } = await fileDecision(hub, { askedBy: "claude-orchestrator", kind: "task", owner: "engineers", title: "Fix the person publish error",
+      context: "error 500", followUp: "retry the founders of BOT-3013" });
+    expect(t2.options.map((o) => o.key)).toEqual(["done", "reported"]);
+    expect((await decide(hub, chat, t2.id, "reported")).status).toBe("decided");
+    expect(seen[0]).toMatchObject({ recipients: ["claude"] });
+    expect(seen[0].text).toContain(`Manual action D-${t2.id}`);
+    expect(seen[0].text).toContain("Follow-up: retry the founders of BOT-3013");
+
+    const { decision: t3 } = await fileDecision(hub, { askedBy: "claude-orchestrator", kind: "task", title: "Merge by hand" });
+    expect((await dismiss(hub, chat, t3.id)).status).toBe("dismissed");
+    expect(seen).toHaveLength(1); // nobody waits for it: no message
+  });
+
+  it("a Grok bot files a manual_action block; Done reaches its orchestrator with the follow-up", async () => {
+    const block = { type: "manual_action", title: "Create the person profile for Jane Doe", instructions: "publish refused it twice", follow_up: "link her as founder", owner: "owner" };
+    await ingestIssue(hub, issue("BOT-3014", [{ id: "t1", body: "Bot ID: grok-owner-founders-2\n```hub\n" + JSON.stringify(block) + "\n```",
+      created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]));
+    const [d] = await listDecisions(hub, { kind: "task" });
+    expect(d).toMatchObject({ kind: "task", context: "publish refused it twice", follow_up: "link her as founder", account: A1, ticket: "BOT-3014" });
+    await decide(hub, chat, d.id, "done");
+    expect(posted[0].ticket).toBe("BOT-1001");
+    expect(posted[0].body).toContain("Follow-up: link her as founder");
+    expect(posted[0].body).toContain('{"type":"decision_done","id":' + d.id);
+  });
+
+  it("a Cursor bot's question is answered to the bot itself, not to the Grok orchestrator of the same Linear user", async () => {
+    await chat.setChannel({ account: "cursor-owner-neon", label: "Neon", transport: "cursor" });
+    const block = { type: "decision", title: "Merge x into y?", options: ["Merge", "Leave"] };
+    await ingestIssue(hub, { ...issue("BOT-3015", [{ id: "n1", body: "Bot ID: cursor-owner-neon\n```hub\n" + JSON.stringify(block) + "\n```",
+      created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]), labels: ["cursor-owner-neon"] });
+    const [d] = await listDecisions(hub);
+    expect(d.account).toBe("cursor-owner-neon");
+    const seen: any[] = [];
+    chat.onMessage = (m) => { seen.push(m); };
+    await decide(hub, chat, d.id, "a");
+    expect(seen[0].recipients).toEqual(["cursor-owner-neon"]);
+    expect(seen[0].text).not.toContain("pass it to");
+    expect(posted).toHaveLength(0); // never posted on Grok1's channel ticket
   });
 
   it("is answered through the API and shown in /api/live with the asker's name and the Needs Human tickets", async () => {

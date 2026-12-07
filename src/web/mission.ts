@@ -139,6 +139,12 @@ header nav a:hover{background:var(--soft);color:var(--ink)}
 .dfoot button:hover{color:var(--ink)}
 .dnote{width:100%;margin-top:8px;min-height:36px;border:1px solid var(--line);border-radius:10px;padding:7px 10px;font:inherit;font-size:13px;background:var(--bg);color:var(--ink);resize:vertical;display:none}
 .dnote.on{display:block}
+.dcard.task{border-left-style:dashed}
+.dmeta .todo{background:color-mix(in srgb,var(--warn) 16%,var(--panel));color:var(--warn);font-weight:600}
+.dfollow{font-size:12px;color:var(--muted);margin-top:6px}
+.dopt.ok{background:var(--ok);color:#fff;border-color:var(--ok);font-weight:600}
+.dopt.ok:hover{filter:brightness(1.08)}
+.dopt.skip{background:none}
 .dq-empty{background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:12px 14px;color:var(--muted);font-size:13px}
 .dq-sub{margin-top:14px}
 .dq-sub summary{cursor:pointer;color:var(--muted);font-size:12.5px;user-select:none}
@@ -743,12 +749,35 @@ function renderUsage() {
 let dqFilter = "all", dqSig = "", dqOpenCtx = new Set(), dqNotes = new Set();
 function dqColor(d) { return d.who.kind === "claude" ? "var(--claude)" : d.account ? grokColor(d.account) : "var(--muted)"; }
 function dqSource(d) { return esc(d.who.name) + (d.who.grok && !/orchestrator/.test(d.who.name) ? ' <span style="color:var(--muted);font-weight:400">· ' + esc(d.who.grok) + "</span>" : ""); }
-function dqMatches(d) {
-  if (dqFilter === "all") return true;
-  if (dqFilter === "claude") return d.who.kind === "claude";
-  return d.account === dqFilter;
+function dqMatches(d, f = dqFilter) {
+  if (f === "all") return true;
+  if (f === "todo") return d.kind === "task";
+  if (f === "claude") return d.who.kind === "claude";
+  return d.account === f;
+}
+// Manual actions (kind "task"): an instruction for the owner or the engineers, buttons Done / Not needed.
+function dqTaskCard(d) {
+  const long = (d.context || "").length > 600;
+  const ctx = d.context ? '<div class="dctx' + (long && !dqOpenCtx.has(d.id) ? " clip" : "") + '">' + md(d.context) + "</div>" +
+    (long ? '<button class="dmore" data-more="' + d.id + '">' + (dqOpenCtx.has(d.id) ? "Show less" : "Show more") + "</button>" : "") : "";
+  const links = (d.links || []).length || d.ticket ? '<div class="dlinks">' +
+    (d.ticket ? (d.ticket_url ? '<a href="' + esc(d.ticket_url) + '" target="_blank" rel="noopener">' + esc(d.ticket) + " ↗</a>" : "<span>" + esc(d.ticket) + "</span>") : "") +
+    (d.links || []).map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + " ↗</a>").join("") + "</div>" : "";
+  const follow = d.follow_up ? '<div class="dfollow">After you click Done, ' + esc(d.who.name) + " will: " + esc(d.follow_up) + "</div>" : "";
+  const opts = '<div class="dopts">' + d.options.map((o) => '<button class="dopt' + (o.key === "done" ? " ok" : "") + '" data-decide="' + d.id + '" data-opt="' + esc(o.key) + '">' +
+    (o.key === "done" ? "✓ " : "") + esc(o.label) + (o.detail ? "<small>" + esc(o.detail) + "</small>" : "") + "</button>").join("") +
+    '<button class="dopt skip" data-dismiss="' + d.id + '" data-task="1">Ignore, not needed</button></div>';
+  return '<div class="dcard task' + (d.priority === "high" ? " high" : "") + '" style="--c:' + dqColor(d) + '" data-id="' + d.id + '">' +
+    '<div class="dmeta"><span class="src"><i></i>' + dqSource(d) + "</span>" +
+      '<span class="tag todo">To do · ' + (d.owner === "engineers" ? "engineers" : "you") + "</span>" +
+      (d.priority === "high" ? '<span class="tag hi">Urgent</span>' : "") +
+      "<span>" + ago(d.created_at) + '</span><span class="id">D-' + d.id + "</span></div>" +
+    '<div class="dtitle">' + esc(d.title) + "</div>" + ctx + links + follow + opts +
+    '<textarea class="dnote' + (dqNotes.has(d.id) ? " on" : "") + '" id="dnote-' + d.id + '" placeholder="Note (optional): e.g. the id of what you created"></textarea>' +
+    '<div class="dfoot"><button data-note="' + d.id + '">' + (dqNotes.has(d.id) ? "Hide note" : "+ Add a note") + "</button></div></div>";
 }
 function dqCard(d) {
+  if (d.kind === "task") return dqTaskCard(d);
   const long = (d.context || "").length > 260;
   const ctx = d.context ? '<div class="dctx' + (long && !dqOpenCtx.has(d.id) ? " clip" : "") + '">' + md(d.context) + "</div>" +
     (long ? '<button class="dmore" data-more="' + d.id + '">' + (dqOpenCtx.has(d.id) ? "Show less" : "Show more") + "</button>" : "") : "";
@@ -773,22 +802,24 @@ function renderDecisions() {
   const sig = JSON.stringify([dqFilter, [...dqOpenCtx], [...dqNotes], q.open.map((d) => d.id + d.updated_at), q.decided.map((d) => d.id + d.status), q.closed.map((d) => d.id), q.needs_human.map((t) => t.identifier)]);
   if (sig === dqSig) return;
   dqSig = sig;
-  const open = q.open.filter(dqMatches);
-  const sources = [["all", "All"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport !== "cursor").map((o) => [o.id, o.name])];
-  const counts = Object.fromEntries(sources.map(([k]) => [k, q.open.filter((d) => k === "all" || (k === "claude" ? d.who.kind === "claude" : d.account === k)).length]));
+  const open = q.open.filter((d) => dqMatches(d));
+  const sources = [["all", "All"], ["todo", "To-dos"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport !== "cursor").map((o) => [o.id, o.name])];
+  const counts = Object.fromEntries(sources.map(([k]) => [k, q.open.filter((d) => dqMatches(d, k)).length]));
+  const nTodo = q.open.filter((d) => d.kind === "task").length, nDec = q.open.length - nTodo;
+  const waiting = [nDec ? nDec + " decision" + (nDec === 1 ? "" : "s") : "", nTodo ? nTodo + " to-do" + (nTodo === 1 ? "" : "s") : ""].filter(Boolean).join(" · ");
   const head = '<div class="dq-head"><h2>Your decisions</h2><span class="dq-count' + (q.open.length ? "" : " zero") + '">' + q.open.length + "</span>" +
-    '<span class="sum">' + (q.open.length ? "waiting for you" : "nothing waiting for you") + (q.decided.length ? " · " + q.decided.length + " answered, being applied" : "") +
+    '<span class="sum">' + (q.open.length ? waiting + " waiting for you" : "nothing waiting for you") + (q.decided.length ? " · " + q.decided.length + " answered, being applied" : "") +
     (q.needs_human.length ? " · " + q.needs_human.length + " Linear ticket" + (q.needs_human.length === 1 ? "" : "s") + " in Needs Human" : "") + "</span>" +
     '<div class="filters">' + sources.map(([k, n]) => '<button class="chip' + (dqFilter === k ? " on" : "") + '" data-dqf="' + esc(k) + '">' + esc(n) + (counts[k] ? " " + counts[k] : "") + "</button>").join("") + "</div></div>";
   const list = open.length ? '<div class="dq-list">' + open.map(dqCard).join("") + "</div>"
-    : '<div class="dq-empty">' + (q.open.length ? "No open decision from this source." : "All clear: nobody is waiting for a decision from you. Claude, the Grok orchestrators and their bots put their questions here.") + "</div>";
+    : '<div class="dq-empty">' + (q.open.length ? "Nothing open here." : "All clear: nobody is waiting for a decision or a manual action from you. Claude, the Grok orchestrators and their bots put their questions and to-dos here.") + "</div>";
   const row = (d, st, cls, extra) => '<div class="dq-row"><span class="st ' + cls + '">' + st + '</span><span class="t"><b>' + esc(d.title) + "</b>" +
     (d.decision_label ? " · " + esc(d.decision_label) : "") + (d.decision_note ? " · <i>" + esc(d.decision_note) + "</i>" : "") + (extra || "") +
     '</span><span class="m">' + dqSource(d) + " · D-" + d.id + " · " + ago(d.decided_at || d.updated_at) + "</span></div>";
   const decided = q.decided.length ? '<details class="dq-sub" open><summary>Answered, being applied (' + q.decided.length + ")</summary>" +
-    q.decided.map((d) => row(d, "applying", "wait", "")).join("") + "</details>" : "";
+    q.decided.map((d) => row(d, d.kind === "task" ? "follow-up" : "applying", "wait", d.kind === "task" && d.follow_up ? " → " + esc(d.follow_up) : "")).join("") + "</details>" : "";
   const closed = q.closed.length ? '<details class="dq-sub"><summary>Closed in the last 48 h (' + q.closed.length + ")</summary>" +
-    q.closed.map((d) => row(d, d.status === "done" ? "✓ done" : "dismissed", d.status === "done" ? "done" : "", d.done_note ? " → " + esc(d.done_note) : "")).join("") + "</details>" : "";
+    q.closed.map((d) => row(d, d.status === "done" ? "✓ done" : d.kind === "task" ? "not needed" : "dismissed", d.status === "done" ? "done" : "", d.done_note ? " → " + esc(d.done_note) : "")).join("") + "</details>" : "";
   const nh = q.needs_human.length ? '<details class="dq-sub" open><summary>Linear tickets in Needs Human (' + q.needs_human.length + ")</summary>" +
     q.needs_human.map((t) => '<div class="dq-row"><span class="st wait">Needs Human</span><span class="t"><a href="' + esc(t.url || "#") + '" target="_blank" rel="noopener"><b>' + esc(t.identifier) + "</b></a> " + esc(t.title) + '</span><span class="m">' + esc(t.assignee || "") + (t.updated_at ? " · " + ago(t.updated_at) : "") + "</span></div>").join("") + "</details>" : "";
   el.innerHTML = head + list + decided + closed + nh;
@@ -803,7 +834,7 @@ document.getElementById("decisions").addEventListener("click", async (e) => {
   if (!id) return;
   const note = document.getElementById("dnote-" + id)?.value.trim() || null;
   const card = b.closest(".dcard");
-  if (b.dataset.dismiss && !confirm("Dismiss D-" + id + "? Whoever asked is told that no action is needed.")) return;
+  if (b.dataset.dismiss && !b.dataset.task && !confirm("Dismiss D-" + id + "? Whoever asked is told that no action is needed.")) return;
   card.querySelectorAll("button").forEach((x) => { x.disabled = true; });
   const url = "/api/decisions/" + id + (b.dataset.dismiss ? "/dismiss" : "/decide");
   let r = null;

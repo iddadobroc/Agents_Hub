@@ -24,7 +24,7 @@ Protocol:
 3. Every ~5 items post_update(type="checkpoint") (it also renews your claims). Post "done" with the entity keys you finished; "blocked" with why.
 4. Save what others must know with remember(): kind "warning" for traps, "decision" for rulings, scope = ticket or "global".
 5. Report usage with report_usage (today's totals so far) at least twice a day and at the end of a run.
-6. Anything only ${OWNER_NAME} can decide goes to their decisions queue with ask_decision (never only in a chat or a comment).
+6. Anything only ${OWNER_NAME} can decide goes to their decisions queue with ask_decision; anything only they (by hand) or the engineers can do goes there with ask_manual_action (never only in a chat or a comment).
 Keep messages short: the hub is read by other agents with token budgets.`;
 
 /** Build an MCP server bound to one authenticated agent (stateless: one per HTTP request). */
@@ -185,6 +185,25 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
     return ok({ id: r.decision.id, created: r.created, status: r.decision.status });
   });
 
+  server.registerTool("ask_manual_action", {
+    description: "Put a to-do in " + OWNER_NAME + "'s decisions queue for something only they (by hand in Dealroom/Linear/elsewhere) or the engineers can do: a profile or edit the connector/bots can't make, a platform bug, missing access. Never ask for it only in the chat. Title = the action ('Create the person profile for Jane Doe'); instructions = exactly what to do, step by step, with the values to enter; links to the pages. They get the buttons Done / Not needed (engineers: also 'Reported to engineers'). follow_up = what YOU do after they click Done (e.g. 'link the new profile as founder of X'): then their click comes back to you in the hub chat and you close_decision after the follow-up; without follow_up the click closes it.",
+    inputSchema: {
+      title: z.string().min(5).max(200).describe("The action, imperative and short"),
+      instructions: z.string().min(5).max(4000).describe("What to do, step by step, with the exact values/fields and why the bots can't do it"),
+      owner: z.string().optional().describe("owner (default) = the owner does it by hand; engineers = a platform/connector fix the owner passes on"),
+      follow_up: z.string().max(1000).optional().describe("What you'll do once he clicks Done (omit if nothing)"),
+      ticket: ticketId.optional(),
+      links: z.array(z.object({ label: z.string().max(80), url: z.string().url() })).max(8).optional(),
+      priority: z.enum(["high", "normal", "low"]).optional(),
+      dedupe_key: z.string().max(120).optional().describe("Same key = update the open item instead of filing twice"),
+    },
+  }, async (a) => {
+    const r = await fileDecision(hub, { askedBy: agent.name, account: null, ticket: a.ticket, title: a.title, context: a.instructions, kind: "task",
+      owner: a.owner === "engineers" ? "engineers" : "owner", followUp: a.follow_up, links: a.links, category: "manual", priority: a.priority,
+      dedupeKey: a.dedupe_key ? `${agent.name}:${a.dedupe_key}` : null });
+    return ok({ id: r.decision.id, created: r.created, status: r.decision.status });
+  });
+
   server.registerTool("close_decision", {
     description: "Mark a decision of " + OWNER_NAME + " as applied (after you carried it out). Note = what was done (ids, links).",
     inputSchema: { id: z.number().int().positive(), note: z.string().max(1000).optional() },
@@ -197,10 +216,11 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   });
 
   server.registerTool("list_decisions", {
-    description: OWNER_NAME + "'s decisions queue. status: open (waiting for the owner), decided (answered, to be applied), done, dismissed.",
-    inputSchema: { status: z.array(z.enum(["open", "decided", "done", "dismissed"])).optional(), limit: z.number().int().min(1).max(200).optional() },
+    description: OWNER_NAME + "'s decisions queue (questions and manual-action to-dos). status: open (waiting for the owner), decided (answered / done with a follow-up for the asker), done, dismissed. kind: decision or task (manual action).",
+    inputSchema: { status: z.array(z.enum(["open", "decided", "done", "dismissed"])).optional(), limit: z.number().int().min(1).max(200).optional(),
+      kind: z.enum(["decision", "task"]).optional() },
     annotations: { readOnlyHint: true },
-  }, async ({ status, limit }) => ok({ decisions: await listDecisions(hub, { status, limit }) }));
+  }, async ({ status, limit, kind }) => ok({ decisions: await listDecisions(hub, { status, limit, kind }) }));
 
   server.registerTool("active_tickets", {
     description: "Tickets with agent activity in the last N hours (default 24) and who is on them.",

@@ -134,6 +134,13 @@ describe("Cursor bridge", () => {
 });
 
 describe("Cursor plan pools", () => {
+  it("counts only product 'cursor' events, at their charged cents", async () => {
+    const { poolCents } = await import("../src/cursor/bridge.js");
+    expect(poolCents({ model: "grok-bot-default", product: "grok-bot", chargedCents: 500, tokenUsage: { totalCents: 500 } })).toBeNull();
+    expect(poolCents({ model: "gemini-4-neon-high", product: "cursor", chargedCents: 7828, tokenUsage: { totalCents: 6225 } })).toBe(7828);
+    expect(poolCents({ model: "grok-4.7", tokenUsage: { totalCents: 303 } })).toBe(303);
+  });
+
   it("classifies models, computes % from the pool size, and calibrates from the % Cursor shows", async () => {
     const { poolOf } = await import("../src/cursor/bridge.js");
     expect(poolOf("grok-4.7-high-fast")).toBe("cursor");

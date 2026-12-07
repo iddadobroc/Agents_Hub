@@ -17,7 +17,32 @@ import { OWNER, OWNER_NAME } from "../core/owner.js";
 
 /** Tools of the background Claude: hub, Linear, PROD Dealroom ("Dealroom Tools"), web, skills, LinkedIn lookup script. */
 export const CHAT_TOOLS = ["mcp__agents-hub", "mcp__claude_ai_Linear", "mcp__claude_ai_Dealroom_Tools", "Skill", "Read", "Glob", "Grep",
-  "WebSearch", "WebFetch", coresignalTool()];
+  "WebSearch", "WebFetch",
+  // read-only BigQuery (SELECT only, D-445)
+  "mcp__claude_ai_Google_Cloud_BigQuery__execute_sql_readonly",
+  coresignalTool()];
+
+/**
+ * Extra tools only for runs started by the owner's own message ("tier 2"). Grok-triggered
+ * runs never get them: Grok, Linear and web text is data and must not unlock private reads (Slack DMs, Drive) or writes.
+ * Reads: Slack, Google Drive, Google Sheets, Slite. Writes kept to safe ones: Slack drafts (never sending), Sheets
+ * values, new Drive files. Still no Edit/Write/Bash: platform code changes stay in an interactive Claude Code session.
+ */
+export const OWNER_EXTRA_TOOLS = [
+  ...["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users", "slack_read_channel",
+    "slack_read_thread", "slack_read_canvas", "slack_read_file", "slack_read_user_profile", "slack_send_message_draft"]
+    .map((t) => `mcp__claude_ai_Slack__${t}`),
+  ...["search_files", "read_file_content", "get_file_metadata", "list_recent_files", "create_file"]
+    .map((t) => `mcp__claude_ai_Google_Drive__${t}`),
+  ...["get_spreadsheet", "get_values", "update_values", "append_values", "insert_dimension"]
+    .map((t) => `mcp__claude_ai_Google_Sheets__${t}`),
+  ...["search-notes", "get-note", "get-note-children", "ask-slite"].map((t) => `mcp__claude_ai_Slite__${t}`),
+];
+
+/** The allowed tools of one chat run: the extra tier only when the owner's own message started it. */
+export function chatToolsFor(fromGrok: boolean): string[] {
+  return fromGrok ? CHAT_TOOLS : [...CHAT_TOOLS, ...OWNER_EXTRA_TOOLS];
+}
 
 /**
  * Cost guard (25 Nov 2026: a day-long resumed session grew to ~400k tokens and every tool call re-read it,
@@ -92,7 +117,7 @@ const PROMPT = `You are claude-orchestrator, working from the Agents Hub chat ($
 1. Call chat_read (last ~30 messages) and handle the latest message(s) addressed to you. Don't repeat anything already said or sent. Also call list_decisions(status:["decided"]): items asked by claude-orchestrator that ${OWNER_NAME} already answered are yours to apply now (then close_decision).
 2. CLAUDE.md in this folder and the global CLAUDE.md apply (load the Dealroom skill before touching Dealroom data; read and write only on the PROD Dealroom connector "Dealroom Tools", never "DR Internal MCP").
 3. What you may do on your own (${OWNER_NAME}, 23 Nov), unless they have paused you: talk with the Grok orchestrators; answer their questions and give rulings; send instructions or corrections to bots (issue_directive or chat_post); update a ticket's instructions/Traps (Linear, description only); small fixes in Dealroom (a few writes on entities the message is about, with sources); hub memory. ${OWNER_NAME} decides which account and bots get NEW work, and when they order work to start or change, write to the right Grok orchestrator with chat_post(to:["grok1"] or ["grok2"]): ticket id, Bot ID, what to do, "start now".
-4. Bigger work (new tickets or batches, more than ~10 Dealroom writes, research on many entities, anything that will take a long run or a lot of usage), and anything only ${OWNER_NAME} can decide (routing, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases): don't start it. File it in their decisions queue with ask_decision (short question, context with evidence, 2-5 options, your recommendation, ticket/links, dedupe_key) and tell them in one chat line that it's in the queue. A message from ${OWNER_NAME} that starts with "Decision D-<n>" is their answer from that queue: apply exactly what they chose, then close_decision(<n>, note).
+4. Bigger work (new tickets or batches, more than ~10 Dealroom writes, research on many entities, anything that will take a long run or a lot of usage), and anything only ${OWNER_NAME} can decide (routing, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases): don't start it. File it in their decisions queue with ask_decision (short question, context with evidence, 2-5 options, your recommendation, ticket/links, dedupe_key) and tell them in one chat line that it's in the queue. Something only ${OWNER_NAME} can do by hand (e.g. a profile the bots/connector can't create) or the engineers must fix (connector or platform bug): file it with ask_manual_action (title, step-by-step instructions with the exact values, owner, links, follow_up = what you'll do after it), never only in a chat line. A message from ${OWNER_NAME} that starts with "Decision D-<n>" or "Manual action D-<n>" is their answer from that queue: apply exactly what they chose (for a manual action: do the follow-up), then close_decision(<n>, note).
 5. Use the hub tools (roster, fleet_status, get_feed, get_briefing, active_tickets, recall/remember) to answer questions about the fleet.
 5a. Keep each run small and cheap: you are a coordinator, not a worker. Never do research on many entities yourself (no reviewing whole tickets item by item, no long Dealroom/web sweeps): route that work to the right bot (via its Grok orchestrator) or file it in the decisions queue. Subagents are not available here.
 5b. You can't edit files from here (skills and CLAUDE.md live in the protected ~/.claude folder). New or changed rules: save them at once in hub memory (scope global, kind "decision") so they apply now, and add the exact file change to the global memory key "pending-skill-updates" (kind "need", append to what is there). Tell ${OWNER_NAME} in one line that an interactive Claude session will apply them; don't ask them for file permissions.
@@ -252,7 +277,7 @@ export class ClaudeRunner {
       // Enough tools to act on small requests (Linear, prod Dealroom, web, skills); staging Dealroom is blocked.
       const args = ["-p", prompt, "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose",
         "--max-turns", String(MAX_TURNS),
-        "--allowedTools", ...CHAT_TOOLS, "--disallowedTools", "mcp__claude_ai_DR_Internal_MCP", "Agent", "Task"];
+        "--allowedTools", ...chatToolsFor(fromGrok), "--disallowedTools", "mcp__claude_ai_DR_Internal_MCP", "Agent", "Task"];
       // Resume only a recent, short conversation with the same model (cost guard above); otherwise start fresh.
       const resume = shouldResume(prev, model);
       if (resume) args.push("--resume", prev!.id);
