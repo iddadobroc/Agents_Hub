@@ -24,7 +24,17 @@ function cursorBots(): { id: string; label: string; display: string; model: stri
   }
 }
 
+/** The hub's human owner: chat handle (participant id, also @handle in the chat), display name, Grok bot label prefix. */
+function owner() {
+  const handle = (process.env.OWNER_HANDLE || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "") || "owner";
+  const name = process.env.OWNER_NAME?.trim() || handle.charAt(0).toUpperCase() + handle.slice(1);
+  const botPrefix = (process.env.OWNER_BOT_PREFIX || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "") || `grok-${handle}`;
+  return { handle, name, botPrefix };
+}
+
 export const config = {
+  /** OWNER_HANDLE / OWNER_NAME / OWNER_BOT_PREFIX (see src/core/owner.ts). */
+  owner: owner(),
   port: num("PORT", 8787),
   baseUrl: process.env.HUB_BASE_URL || `http://localhost:${num("PORT", 8787)}`,
   databaseUrl: process.env.DATABASE_URL || "",
@@ -51,18 +61,18 @@ export const config = {
   linearBackfillHours: num("LINEAR_BACKFILL_HOURS", 24),
   /** Claude answering in the hub chat (headless Claude Code on the user's own login). */
   chat: {
-    // The orchestrator is Opus 5.5 by default (Davide, 23 Nov): answers to Davide and the Groks, corrections, instructions.
+    // The orchestrator is Opus 5.5 by default: answers to the owner and the Groks, corrections, instructions.
     model: process.env.CHAT_MODEL || "claude-opus-5-5",
-    // Pinned effort (Davide, 23 Nov): independent of the user's Claude Code settings. low | medium | high | xhigh | max.
+    // Pinned effort: independent of the user's Claude Code settings. low | medium | high | xhigh | max.
     effort: process.env.CHAT_EFFORT || "high",
     maxRunsPerHour: num("CHAT_MAX_RUNS_PER_HOUR", 20),
-    /** Anti-loop: Claude replies to one Grok per hour without a message from Davide. */
+    /** Anti-loop: Claude replies to one Grok per hour without a message from the owner. */
     maxGrokRepliesPerHour: num("CHAT_MAX_GROK_REPLIES_PER_HOUR", 15),
-    // Long enough for small fixes in Linear/Dealroom, not for big jobs (those need Davide's OK first).
+    // Long enough for small fixes in Linear/Dealroom, not for big jobs (those need the owner's OK first).
     timeoutMs: num("CHAT_TIMEOUT_SECONDS", 900) * 1000,
   },
   /** Opus 5.5 quality check as soon as one of your bots posts DONE (src/review/delivery-check.ts). */
-  /** Combined on-demand budget of Davide's Grok accounts per billing cycle (Davide, 24 Nov 2026). Editable in Mission Control. */
+  /** Combined on-demand budget of the owner's Grok accounts per billing cycle. Editable in Mission Control. */
   onDemand: {
     limit_usd: num("ONDEMAND_LIMIT_USD", 1000),
     warn_pct: num("ONDEMAND_WARN_PCT", 80),

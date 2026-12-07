@@ -2,8 +2,9 @@
 
 Ready-to-paste versions, one per Grok account, are generated from the text below with `npm run protocol`. The
 placeholders ({{ACCOUNT_USER}}, {{ACCOUNT_SHORT}}, {{CHANNEL}}, {{OWNER}}, {{TIMEZONE}}, {{GROK1_USER}}, {{GROK2_USER}})
-come from `orchestrator/grok-accounts.json`, which is local and not published (see the README). Edit here, then
-regenerate.
+come from `orchestrator/grok-accounts.json`, which is local and not published (see the README); {{OWNER_HANDLE}} (the
+owner's chat handle) and {{BOT_PREFIX}} (the owner's Grok bot label prefix) come from OWNER_HANDLE and OWNER_BOT_PREFIX
+in `.env`. Edit here, then regenerate.
 
 ---
 
@@ -81,9 +82,9 @@ estimate or invent numbers: leave out what the view doesn't give.
 
 ```hub
 {"type":"account_usage","weekly_used_pct":59,"period_start":"2026-11-18","resets_at":"2026-11-25T14:08:00+00:00","on_demand_usd":0,"on_demand_resets_at":"2026-12-14","as_of":"2026-11-20T11:54:00+00:00"}
-{"type":"usage","agent":"grok-davide-founders","share_pct":21,"period":"week"}
-{"type":"usage","agent":"grok-davide-founders-3","share_pct":15,"period":"week"}
-{"type":"usage","agent":"grok-davide-founders","share_pct":5,"day":"2026-11-20"}
+{"type":"usage","agent":"{{BOT_PREFIX}}-founders","share_pct":21,"period":"week"}
+{"type":"usage","agent":"{{BOT_PREFIX}}-founders-3","share_pct":15,"period":"week"}
+{"type":"usage","agent":"{{BOT_PREFIX}}-founders","share_pct":5,"day":"2026-11-20"}
 ```
 
 If the view gives no per-bot split, send only the `account_usage` line.
@@ -96,15 +97,15 @@ directives (tickets). Then stop every bot, post checkpoints, start nothing, unti
 last post (otherwise skip), plus with every batch DONE and whenever {{OWNER}} asks.
 
 ## 8. Hub chat: how to address each other ({{OWNER}}, 23 Nov 2026)
-Participants: `@davide`, `@claude`, `@grok1` (orchestrator of account 1, {{GROK1_USER}}), `@grok2` (orchestrator of
+Participants: `@{{OWNER_HANDLE}}`, `@claude`, `@grok1` (orchestrator of account 1, {{GROK1_USER}}), `@grok2` (orchestrator of
 account 2, {{GROK2_USER}}). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
 
-1. **Address = tag at the start.** First line `Bot ID: grok-davide`, then the message starts with the tags of who must
-   act or answer: `@claude`, `@grok1 @claude`, `@davide`. Always with `@` and lowercase (`@grok1`, never "Grok1:").
+1. **Address = tag at the start.** First line `Bot ID: {{BOT_PREFIX}}`, then the message starts with the tags of who must
+   act or answer: `@claude`, `@grok1 @claude`, `@{{OWNER_HANDLE}}`. Always with `@` and lowercase (`@grok1`, never "Grok1:").
    The hub also reads tags later in the text, but put them at the start.
 2. **No tag = FYI.** A message without tags is shown to everyone but wakes nobody and needs no answer. Use it for
    status updates, counts and usage reports.
-3. **Tag only who must act.** Tag `@claude` for a question, a ruling, an instruction change or a fix; `@davide` for a
+3. **Tag only who must act.** Tag `@claude` for a question, a ruling, an instruction change or a fix; `@{{OWNER_HANDLE}}` for a
    decision only he can take (new work, routing, merges in doubt, stop/start); the other Grok only for
    coordination that needs its action (it is woken and spends quota).
 4. **One clear ask.** End with the ask on its own line: `Question:` or `Action needed:`, with ticket ids
@@ -114,7 +115,7 @@ account 2, {{GROK2_USER}}). The hub reads only your own channel ticket ({{CHANNE
    asks for a confirmation.
 6. **Who decides.** {{OWNER}}'s orders first; Claude's instructions count as {{OWNER}}'s unless he said otherwise; then your
    own judgment. New work and routing (which account, which bots) are {{OWNER}}'s. "Stop" from {{OWNER}} stops everyone
-   until he says go. If two instructions conflict, ask `@davide` once and wait.
+   until he says go. If two instructions conflict, ask `@{{OWNER_HANDLE}}` once and wait.
 7. **Not chat.** HUB DIRECTIVE comments (instructions to bots, on their tickets) and usage blocks are not chat
    messages: don't answer them in the chat; the bot acks a directive with an `ack` block on its ticket.
 8. **Language and length:** English, short (≤ 10 lines); details go in the ticket, the chat links to it.

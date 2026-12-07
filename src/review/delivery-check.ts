@@ -1,6 +1,6 @@
 /**
- * Delivery check: when one of Davide's bots posts DONE on a ticket, the hub starts a short quality check right away
- * (headless Claude Code on **Opus 5.5**, Davide's rule for reviews) instead of waiting for the next scheduled review.
+ * Delivery check: when one of the owner's bots posts DONE on a ticket, the hub starts a short quality check right away
+ * (headless Claude Code on **Opus 5.5**, the owner's rule for reviews) instead of waiting for the next scheduled review.
  * The check samples 2–3 items of that ticket in PROD Dealroom, fixes what is certain, sends a correction directive
  * to the bot, writes recurring mistakes into the parent ticket's Traps, holds a digest for the Grok orchestrator and
  * records a review.
@@ -14,6 +14,7 @@ import { coresignalTool, claudeChildEnv } from "../core/paths.js";
 import { loadLimits, limitsFromStream, saveLimits } from "../usage/claude-limits.js";
 import { resultFromOutput } from "../chat/runner.js";
 import { isClaudePaused } from "../chat/pause.js";
+import { OWNER_NAME } from "../core/owner.js";
 
 export const REVIEW_MODEL = "claude-opus-5-5";
 
@@ -50,7 +51,7 @@ CLAUDE.md in this folder applies in full. Load the \`agents-hub-orchestrator\` s
 3. Certain errors: fix them in Dealroom (record old values) and issue_directive(kind="correction") to \`${agent}\` with the rule it broke. Never comment on Linear to reach a bot.
 4. A mistake that is a pattern (not a one-off): append it to the "Traps" section of the parent ticket's description (Linear save_issue, description only — no comment, no status/label/assignee change), and remember(scope="global", kind="warning").
 5. If you corrected anything or added a trap: chat_post(to:[the Grok label of the bot's account]) with a 3–5 line digest for that Grok orchestrator (what was wrong, the rule, the trap added), so it briefs its bots.
-6. record_review(summary starting "Delivery check ${ticket}:", samples with verdicts, actions, flagged). If the bot merged duplicates, check the merge followed the global rule (same domain/LinkedIn, loser unclaimed, all data moved, old ids logged); certain duplicates it left behind you may merge yourself. Low-confidence, uncertain or claimed duplicates, splits, re-pointing → flagged for Davide.
+6. record_review(summary starting "Delivery check ${ticket}:", samples with verdicts, actions, flagged). If the bot merged duplicates, check the merge followed the global rule (same domain/LinkedIn, loser unclaimed, all data moved, old ids logged); certain duplicates it left behind you may merge yourself. Low-confidence, uncertain or claimed duplicates, splits, re-pointing → flagged for ${OWNER_NAME}.
 Be brief and cheap: no more than 3 samples, stop when done.`;
 
 export class DeliveryChecker {
@@ -77,10 +78,10 @@ export class DeliveryChecker {
     this.child?.kill();
   }
 
-  /** Pick up new DONE events of Davide's bots, then run the next check if allowed. */
+  /** Pick up new DONE events of the owner's bots, then run the next check if allowed. */
   async tick(): Promise<void> {
     if (!this.state.enabled) return;
-    if (await isClaudePaused(this.hub.db)) { this.state.waiting = "Claude paused by Davide"; return; }
+    if (await isClaudePaused(this.hub.db)) { this.state.waiting = "Claude paused by " + OWNER_NAME; return; }
     const accounts = this.opts.myAccounts;
     const rows = await this.hub.db.query<{ id: number; ts: Date; ticket: string; agent: string; parent: string | null }>(
       `SELECT e.id, e.ts, e.ticket, a.name AS agent, t.parent

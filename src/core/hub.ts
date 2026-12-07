@@ -1,6 +1,7 @@
 import type { Db } from "../db/client.js";
 import { config } from "../config.js";
 import { guessKind, json, newAgentToken, normEntityKeys, sha256, startOfUtcDay } from "./util.js";
+import { OWNER_NAME } from "./owner.js";
 
 export type AgentKind = "claude" | "grok" | "cursor" | "gemini" | "gpt" | "other";
 /** Bots that work through Linear comments (no hub token): Grok, and Cursor bots (cursor-*, gemini-*, gpt-*). */
@@ -681,9 +682,9 @@ export class Hub {
     return tickets[0] ?? null;
   }
 
-  /** Davide stopped this bot (status paused) or its whole Grok account (its chat channel is paused).
+  /** The owner stopped this bot (status paused) or its whole Grok account (its chat channel is paused).
    *  Cursor/other agents post as the same Linear user but don't run on the Grok account: only their own pause counts. */
-  private async stoppedByDavide(agent: Agent): Promise<boolean> {
+  private async stoppedByOwner(agent: Agent): Promise<boolean> {
     if (agent.status === "paused") return true;
     if (!agent.account || agent.kind !== "grok") return false;
     const rows = await this.db.query(`SELECT 1 FROM chat_channels WHERE account = $1 AND deliver = false LIMIT 1`, [agent.account.toLowerCase()]);
@@ -708,12 +709,12 @@ export class Hub {
   }
 
   /**
-   * Record a directive and deliver it right away (Davide, 23 Nov: Claude may instruct the bots while they work;
-   * only a stop from Davide holds it):
+   * Record a directive and deliver it right away (23 Nov: Claude may instruct the bots while they work;
+   * only a stop from the owner holds it):
    * - agents with a hub token (Claude workers) read it through MCP: nothing is posted to Linear;
    * - a Linear-only bot gets it as a comment on the ticket it is working on, else on the ticket named in the
    *   directive, else on its most recent ticket;
-   * - held (posted when the bot next works, see deliverHeldDirectives) only when Davide stopped that bot
+   * - held (posted when the bot next works, see deliverHeldDirectives) only when the owner stopped that bot
    *   (status paused) or its whole account (chat channel paused), or when there is no ticket to post on.
    */
   async issueDirective(d: { from: Agent | null; toAgentId: number | null; ticket: string | null; text: string; kind?: string }) {
@@ -722,7 +723,7 @@ export class Hub {
     let stopped = false;
     if (to && !to.has_token) {
       // The pause/resume notice itself must reach the bot.
-      stopped = d.kind === "pause" || d.kind === "resume" ? false : await this.stoppedByDavide(to);
+      stopped = d.kind === "pause" || d.kind === "resume" ? false : await this.stoppedByOwner(to);
       if (!stopped) deliverOn = (await this.workingTicket(to.id, d.ticket)) ?? d.ticket?.toUpperCase() ?? (await this.lastTicket(to.id));
     } else if (!to && d.ticket) deliverOn = d.ticket.toUpperCase();
     const delivery: "posted" | "hub" | "held" = to?.has_token ? "hub" : deliverOn ? "posted" : "held";
@@ -734,7 +735,7 @@ export class Hub {
     const id = Number(row.id);
     await this.addEvent({
       agentId: d.from?.id ?? null, ticket: d.ticket, type: d.kind === "correction" ? "correction" : "directive",
-      body: `${to ? `→ ${to.name}: ` : ""}${d.text}${delivery === "held" ? (stopped ? " [held: stopped by Davide, delivered when it works again]" : " [held: no ticket to post on]") : ""}`,
+      body: `${to ? `→ ${to.name}: ` : ""}${d.text}${delivery === "held" ? (stopped ? " [held: stopped by " + OWNER_NAME + ", delivered when it works again]" : " [held: no ticket to post on]") : ""}`,
       data: { directive_id: id, to: to?.name ?? null, kind: d.kind ?? "instruction", delivery }, source: "system",
     });
 
@@ -749,7 +750,7 @@ export class Hub {
     }
     return {
       id, delivery, linear_posted: posted, linear_comment: comment, ...(steered ? { cursor_agent: steered } : {}),
-      note: delivery === "held" ? (stopped ? "Davide has stopped this bot or its account: nothing was posted. It will be delivered when the bot works again." : "No ticket to post on: pass `ticket`. Held until the bot next works.")
+      note: delivery === "held" ? (stopped ? OWNER_NAME + " has stopped this bot or its account: nothing was posted. It will be delivered when the bot works again." : "No ticket to post on: pass `ticket`. Held until the bot next works.")
         : delivery === "hub" ? "Hub-connected agent: it reads this with get_directives / get_briefing." : `Posted on ${deliverOn}.`,
     };
   }
@@ -965,7 +966,7 @@ export class Hub {
 }
 
 export function renderDirectiveComment(id: number, to: string | null, kind: string, text: string): string {
-  // "grok-davide-founders@davide-2" → Bot ID grok-davide-founders on the davide-2 account.
+  // "grok-owner-founders@owner-2" → Bot ID grok-owner-founders on the owner-2 account.
   const [botId, account] = (to ?? "").split("@");
   const target = to ? ` → \`${botId}\`${account ? ` (account ${account})` : ""}` : "";
   return [

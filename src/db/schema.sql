@@ -2,9 +2,9 @@
 
 CREATE TABLE IF NOT EXISTS agents (
   id            SERIAL PRIMARY KEY,
-  name          TEXT NOT NULL UNIQUE,              -- e.g. grok-davide-founders-2, claude-orchestrator
+  name          TEXT NOT NULL UNIQUE,              -- e.g. grok-owner-founders-2, claude-orchestrator
   kind          TEXT NOT NULL DEFAULT 'other',     -- claude | grok | other
-  owner         TEXT,                              -- human owner (e.g. Davide Corbo)
+  owner         TEXT,                              -- human owner (e.g. Alex Doe)
   role          TEXT NOT NULL DEFAULT 'worker',    -- worker | orchestrator
   linear_label  TEXT,                              -- label used on Linear tickets for this bot
   external_ids  JSONB NOT NULL DEFAULT '[]',       -- e.g. ["anthropic:user:x@y", "anthropic:api_key:apikey_..."]
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS account_usage (
 );
 CREATE INDEX IF NOT EXISTS account_usage_idx ON account_usage(account, reported_at DESC);
 
--- Chat between Davide, the Claude orchestrator and the Grok orchestrators (one Linear channel ticket per account).
+-- Chat between the owner, the Claude orchestrator and the Grok orchestrators (one Linear channel ticket per account).
 CREATE TABLE IF NOT EXISTS chat_channels (
   account       TEXT PRIMARY KEY,                  -- Linear email of the Grok account
   label         TEXT NOT NULL,                     -- short name shown in the UI: Grok1, Grok2
@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS chat_channels (
 CREATE TABLE IF NOT EXISTS chat_messages (
   id            BIGSERIAL PRIMARY KEY,
   ts            TIMESTAMPTZ NOT NULL DEFAULT now(),
-  author        TEXT NOT NULL,                     -- 'davide' | 'claude' | Grok account email
+  author        TEXT NOT NULL,                     -- 'owner' | 'claude' | Grok account email
   author_kind   TEXT NOT NULL,                     -- human | claude | grok | system
   recipients    JSONB NOT NULL DEFAULT '[]',       -- participant ids; [] = everyone
   text          TEXT NOT NULL,
@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS own_comments (
   posted_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Per-message options (e.g. the Claude model Davide picked) and a log of Claude's chat replies (model, tokens, cost).
+-- Per-message options (e.g. the Claude model the owner picked) and a log of Claude's chat replies (model, tokens, cost).
 ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS chat_runs (
   id            BIGSERIAL PRIMARY KEY,
@@ -207,14 +207,14 @@ CREATE TABLE IF NOT EXISTS bot_week_share (
   PRIMARY KEY (agent_id, period_start)
 );
 
--- Decisions queue (Davide, 25 Nov 2026): one list of everything that waits on Davide, from Claude, the Grok
--- orchestrators and their bots. Davide answers with a button in Mission Control; the answer is sent back to whoever
+-- Decisions queue: one list of everything that waits on the owner, from Claude, the Grok
+-- orchestrators and their bots. The owner answers with a button in Mission Control; the answer is sent back to whoever
 -- asked (hub chat), and the asker closes the item when it has applied it.
 CREATE TABLE IF NOT EXISTS decisions (
   id            BIGSERIAL PRIMARY KEY,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  asked_by      TEXT NOT NULL,                     -- claude | agent name (grok-davide-founders@davide.corbo …)
+  asked_by      TEXT NOT NULL,                     -- claude | agent name (grok-owner-founders@owner …)
   account       TEXT,                              -- Grok account that must receive the answer (null = Claude)
   ticket        TEXT,
   title         TEXT NOT NULL,
@@ -236,12 +236,12 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 CREATE INDEX IF NOT EXISTS decisions_status_idx ON decisions (status, created_at DESC);
 
--- Cursor Cloud Agents (Neon, Grok 4.7: Davide, 2 Dec 2026). A chat channel can be delivered through the Cursor
+-- Cursor Cloud Agents (Neon, Grok 4.7). A chat channel can be delivered through the Cursor
 -- Cloud Agents API instead of a Linear ticket; every Cursor agent (one per batch / conversation) is tracked here.
 ALTER TABLE chat_channels ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'linear';  -- linear | cursor
 CREATE TABLE IF NOT EXISTS cursor_agents (
   agent_id         TEXT PRIMARY KEY,                -- bc-…
-  bot              TEXT,                            -- Bot ID (cursor-davide-neon …); null = not one of the hub's bots
+  bot              TEXT,                            -- Bot ID (cursor-owner-neon …); null = not one of the hub's bots
   name             TEXT,
   status           TEXT,                            -- ACTIVE | IDLE | ARCHIVED
   url              TEXT,

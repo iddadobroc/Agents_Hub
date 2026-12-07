@@ -42,7 +42,7 @@ const hub = new Hub(db, linear ? { postComment: (ticket, body) => linear.createC
 // Bots created by mistake from a file name in a comment ("grok-protocol.md"): removed if they never did anything.
 for (const n of await hub.pruneNonBots((l) => NOT_BOT_RE.test(l))) console.log(`[agents] removed non-bot ${n}`);
 
-// Chat between Davide, Claude and the Grok orchestrators (one Linear channel ticket per Grok account).
+// Chat between the owner, Claude and the Grok orchestrators (one Linear channel ticket per Grok account).
 const chat = new Chat(hub);
 hub.chatIngest = (ticket, c) => chat.ingestLinearComment(ticket, c, config.myAccounts);
 for (const [i, account] of config.myAccounts.entries()) {
@@ -62,7 +62,7 @@ if (cursor) {
   cursor.start(config.cursor.pollSeconds);
   console.log(`[cursor] Cloud Agents bridge on: ${config.cursor.bots.map((b) => b.label).join(", ")}`);
 }
-// Tickets Davide gives a bot in the chat get their assignee + bot label set in Linear (Davide, 2 Dec 2026).
+// Tickets the owner gives a bot in the chat get their assignee + bot label set in Linear.
 const router = linear
   ? new TicketRouter(hub, linear, { teamKeys: config.linear.teamKeys, cursorBots: config.cursor.bots.map((b) => ({ id: b.id, display: b.display, label: b.label, account: b.account })) })
   : null;

@@ -16,6 +16,7 @@ import { Hub } from "../src/core/hub.js";
 import { connectFolder } from "../src/core/connect.js";
 import { LinearClient } from "../src/linear/client.js";
 import { json } from "../src/core/util.js";
+import { OWNER } from "../src/core/owner.js";
 
 const hours = Number(process.argv[2] ?? 72);
 const dir = config.pgliteDir;
@@ -45,7 +46,7 @@ console.log("orchestrator:", await connectFolder(hub, { name: "claude-orchestrat
 const channels = await db.query<{ account: string; label: string; ticket: string | null }>(`SELECT account, label, ticket FROM chat_channels WHERE ticket IS NOT NULL`);
 const nameToId = (n: string) => {
   const t = n.trim().toLowerCase();
-  if (t === "davide" || t === "you") return "davide";
+  if (t === OWNER || t === "you") return OWNER;
   if (t === "claude") return "claude";
   return labels[t] ?? null;
 };
@@ -59,17 +60,17 @@ if (config.linear.apiKey) {
       const mirror = c.body.match(/^\s*\*\*HUB CHAT #\d+\*\* · (.+?) → (.+?)\n\n([\s\S]*?)\n\n_Agents Hub chat/);
       let row: { author: string; kind: string; recipients: string[]; text: string; deliveries: unknown; source: string; ref: string | null } | null = null;
       if (mirror) {
-        const author = nameToId(mirror[1]) ?? "davide";
+        const author = nameToId(mirror[1]) ?? OWNER;
         const recipients = mirror[2].trim() === "everyone" ? [] : mirror[2].split(",").map(nameToId).filter(Boolean) as string[];
         row = { author, kind: author === "claude" ? "claude" : "human", recipients, text: mirror[3].trim(),
           deliveries: { [ch.account]: { status: "posted", comment_id: c.id } }, source: author === "claude" ? "mcp" : "hub", ref: null };
       } else if (c.author_email === ch.account) {
-        const m = c.body.match(/^@(claude|davide)\s+/i);
+        const m = c.body.match(new RegExp(`^@(claude|${OWNER})\\s+`, "i"));
         row = { author: ch.account, kind: "grok", recipients: m ? [m[1].toLowerCase()] : [], text: m ? c.body.slice(m[0].length) : c.body,
           deliveries: {}, source: "linear", ref: `linear:${c.id}` };
       } else if (/^\s*_Agents Hub:/.test(c.body)) {
         // A hub notice edited after a bug: keep it as a note so it is never read as a new message.
-        row = { author: "davide", kind: "system", recipients: [], text: c.body.replace(/_/g, ""), deliveries: { [ch.account]: { status: "posted", comment_id: c.id } }, source: "hub", ref: null };
+        row = { author: OWNER, kind: "system", recipients: [], text: c.body.replace(/_/g, ""), deliveries: { [ch.account]: { status: "posted", comment_id: c.id } }, source: "hub", ref: null };
       }
       if (!row) continue;
       if (mirror || row.kind === "system") await db.query(`INSERT INTO own_comments (comment_id, ticket) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [c.id, ch.ticket]);

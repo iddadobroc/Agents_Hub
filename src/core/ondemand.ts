@@ -1,15 +1,16 @@
 /**
- * Combined on-demand budget for Davide's Grok accounts (Davide, 24 Nov 2026): one limit for both accounts together
+ * Combined on-demand budget for the owner's Grok accounts: one limit for both accounts together
  * (e.g. $1,000 = 500+500 or 700+300), per billing cycle. Source: the on_demand_usd each Grok orchestrator reports.
- * - at WARN_PCT of the limit: alert + a note to Davide in the hub chat;
- * - at STOP_PCT: automatic stop — every grok-davide-* bot on both accounts is paused (pause directive on its ticket),
- *   both Grok orchestrators get a STOP message in the chat, and Davide is told. It stays stopped until Davide resumes
+ * - at WARN_PCT of the limit: alert + a note to the owner in the hub chat;
+ * - at STOP_PCT: automatic stop — every grok-owner-* bot on both accounts is paused (pause directive on its ticket),
+ *   both Grok orchestrators get a STOP message in the chat, and the owner is told. It stays stopped until the owner resumes
  *   (Mission Control button) or a new billing cycle starts.
  * Stale data is a risk too: while an account is on on-demand (weekly quota at 100%) and its last report is older than
- * STALE_H hours, Davide gets a warning.
+ * STALE_H hours, the owner gets a warning.
  */
 import type { Hub } from "./hub.js";
 import type { Chat } from "../chat/chat.js";
+import { OWNER, OWNER_NAME, BOT_PREFIX, WORKER_SQL_REGEX } from "./owner.js";
 
 export interface OnDemandSettings { limit_usd: number; warn_pct: number; stop_pct: number }
 export interface OnDemandState {
@@ -62,11 +63,11 @@ export async function onDemandState(hub: Hub, defaults: OnDemandSettings): Promi
   return { settings, cycle, total_usd: total, per_account: per, level, stopped_at: stoppedAt, stale_accounts: stale };
 }
 
-/** Grok bots to stop: Davide's workers on both accounts (grok-davide-* on account 1, grok-davide2-* on account 2;
- *  not the orchestrators grok-davide / grok-davide2). */
-async function davideBots(hub: Hub, accounts: string[]) {
+/** Grok bots to stop: the owner's workers on both accounts (grok-owner-* on account 1, grok-owner2-* on account 2;
+ *  not the orchestrators grok-owner / grok-owner2). */
+async function ownerBots(hub: Hub, accounts: string[]) {
   return hub.db.query<{ id: number; name: string; status: string }>(
-    `SELECT id, name, status FROM agents WHERE name ~ '^grok-davide2?-' AND lower(coalesce(account,'')) = ANY($1)`, [accounts],
+    `SELECT id, name, status FROM agents WHERE name ~ $2 AND lower(coalesce(account,'')) = ANY($1)`, [accounts, WORKER_SQL_REGEX],
   );
 }
 
@@ -80,25 +81,25 @@ export async function checkOnDemand(hub: Hub, chat: Chat | undefined, defaults: 
   if (!st.stopped_at && st.total_usd >= limit_usd * stop_pct / 100) {
     const at = new Date().toISOString();
     await setFlag(hub, flagKey("stopped", st.cycle), at);
-    const bots = await davideBots(hub, accounts);
+    const bots = await ownerBots(hub, accounts);
     for (const b of bots) {
       if (b.status !== "paused") {
         await hub.updateAgent(b.id, { status: "paused" });
         await hub.issueDirective({ from: null, toAgentId: b.id, ticket: await hub.currentTicketOf(b.id), kind: "pause",
-          text: `BUDGET STOP: on-demand spend ${money(st.total_usd)} of the ${money(limit_usd)} limit (both accounts). Post a checkpoint now and stop. Don't start anything until Davide resumes.` });
+          text: `BUDGET STOP: on-demand spend ${money(st.total_usd)} of the ${money(limit_usd)} limit (both accounts). Post a checkpoint now and stop. Don't start anything until ${OWNER_NAME} resumes.` });
       }
     }
-    await hub.addEvent({ agentId: null, type: "alert", source: "system", body: `On-demand budget STOP: ${money(st.total_usd)} of ${money(limit_usd)} (${split}). All grok-davide / grok-davide2 bots paused.` });
+    await hub.addEvent({ agentId: null, type: "alert", source: "system", body: `On-demand budget STOP: ${money(st.total_usd)} of ${money(limit_usd)} (${split}). All ${BOT_PREFIX} / ${BOT_PREFIX}2 bots paused.` });
     await chat?.post({ author: "claude", kind: "claude", recipients: await chat.resolveRecipients(["grok1", "grok2"]),
-      text: `BUDGET STOP (automatic, Davide's on-demand limit): combined on-demand spend is ${money(st.total_usd)} of ${money(limit_usd)} (${split}).\nAction needed: stop every bot of your account now (checkpoint, release claims), start nothing new, and don't run routines that spend quota until Davide says go.` });
-    await chat?.post({ author: "claude", kind: "claude", recipients: ["davide"],
-      text: `Stop automatico: la spesa on-demand ha raggiunto ${money(st.total_usd)} su ${money(limit_usd)} (${split}). Ho messo in pausa tutti i bot grok-davide e grok-davide2 dei due account e ho detto ai Grok di fermarsi. Per ripartire: pulsante "Resume bots" in Mission Control (o alza il limite).` });
+      text: `BUDGET STOP (automatic, ${OWNER_NAME}'s on-demand limit): combined on-demand spend is ${money(st.total_usd)} of ${money(limit_usd)} (${split}).\nAction needed: stop every bot of your account now (checkpoint, release claims), start nothing new, and don't run routines that spend quota until ${OWNER_NAME} says go.` });
+    await chat?.post({ author: "claude", kind: "claude", recipients: [OWNER],
+      text: `Stop automatico: la spesa on-demand ha raggiunto ${money(st.total_usd)} su ${money(limit_usd)} (${split}). Ho messo in pausa tutti i bot ${BOT_PREFIX} e ${BOT_PREFIX}2 dei due account e ho detto ai Grok di fermarsi. Per ripartire: pulsante "Resume bots" in Mission Control (o alza il limite).` });
     return { ...st, level: "stopped", stopped_at: at };
   }
   if (st.level === "warn" && !(await getFlag(hub, flagKey("warned", st.cycle)))) {
     await setFlag(hub, flagKey("warned", st.cycle), new Date().toISOString());
     await hub.addEvent({ agentId: null, type: "alert", source: "system", body: `On-demand budget at ${money(st.total_usd)} of ${money(limit_usd)} (${split}); automatic stop at ${stop_pct}%.` });
-    await chat?.post({ author: "claude", kind: "claude", recipients: ["davide"],
+    await chat?.post({ author: "claude", kind: "claude", recipients: [OWNER],
       text: `Attenzione: la spesa on-demand è a ${money(st.total_usd)} su ${money(limit_usd)} (${split}). Lo stop automatico dei bot scatta a ${money(limit_usd * stop_pct / 100)}.` });
   }
   for (const acc of st.stale_accounts) {
@@ -112,17 +113,17 @@ export async function checkOnDemand(hub: Hub, chat: Chat | undefined, defaults: 
   return st;
 }
 
-/** Davide's "Resume bots": clears the stop for this cycle and reactivates the bots that were paused by it. */
+/** The owner's "Resume bots": clears the stop for this cycle and reactivates the bots that were paused by it. */
 export async function resumeAfterStop(hub: Hub, chat: Chat | undefined, defaults: OnDemandSettings, accounts: string[]) {
   const st = await onDemandState(hub, defaults);
   await setFlag(hub, flagKey("stopped", st.cycle), null);
-  const bots = await davideBots(hub, accounts);
+  const bots = await ownerBots(hub, accounts);
   for (const b of bots) {
     if (b.status === "paused") {
       await hub.updateAgent(b.id, { status: "active" });
-      await hub.issueDirective({ from: null, toAgentId: b.id, ticket: await hub.currentTicketOf(b.id), kind: "resume", text: "Resumed by Davide after the budget stop." });
+      await hub.issueDirective({ from: null, toAgentId: b.id, ticket: await hub.currentTicketOf(b.id), kind: "resume", text: "Resumed by " + OWNER_NAME + " after the budget stop." });
     }
   }
-  await chat?.post({ author: "davide", kind: "system", text: `Bots resumed by Davide (on-demand ${"$" + st.total_usd.toFixed(2)} of ${"$" + st.settings.limit_usd.toFixed(2)}).` });
+  await chat?.post({ author: OWNER, kind: "system", text: `Bots resumed by ${OWNER_NAME} (on-demand ${"$" + st.total_usd.toFixed(2)} of ${"$" + st.settings.limit_usd.toFixed(2)}).` });
   return onDemandState(hub, defaults);
 }

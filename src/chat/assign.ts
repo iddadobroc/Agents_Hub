@@ -1,5 +1,5 @@
 /**
- * Ticket routing from the chat (Davide, 2 Dec 2026): when Davide writes to a bot in the hub chat and gives it a ticket
+ * Ticket routing from the chat: when the owner writes to a bot in the hub chat and gives it a ticket
  * ("start BOT-123", "dai BOT-123 a Founders Bot 2"), the hub sets the two Linear fields that route work to a bot:
  * the assignee (the bot's account = its Linear user) and the bot label (its Bot ID). Claude uses the same code through
  * the MCP tool `assign_ticket`.
@@ -10,6 +10,7 @@
 import type { Hub } from "../core/hub.js";
 import type { Channel, ChatMessage } from "./chat.js";
 import { BOT_LABEL_RE } from "../linear/parse.js";
+import { OWNER } from "../core/owner.js";
 
 export interface RoutingIssue {
   id: string;
@@ -58,7 +59,7 @@ export class TicketRouter {
     try { return row ? JSON.parse(row.value) : {}; } catch { return {}; }
   }
 
-  /** Bot ID of a Grok orchestrator = the bot label on its channel ticket (grok-davide, grok-davide2…). */
+  /** Bot ID of a Grok orchestrator = the bot label on its channel ticket (grok-owner, grok-owner2…). */
   private async orchestratorLabel(ch: Channel): Promise<string | null> {
     if (!ch.ticket) return null;
     const [t] = await this.hub.db.query<{ labels: string[] }>(`SELECT labels FROM tickets WHERE identifier = $1`, [ch.ticket]);
@@ -146,9 +147,9 @@ export class TicketRouter {
     return { ticket: id, status: "changed", detail: changes.join(", ") };
   }
 
-  /** Chat hook: route the tickets of one of Davide's messages to the bot it is addressed to. Returns a note or null. */
+  /** Chat hook: route the tickets of one of the owner's messages to the bot it is addressed to. Returns a note or null. */
   async fromChat(msg: ChatMessage, channels: Channel[]): Promise<string | null> {
-    if (msg.author !== "davide" || msg.author_kind !== "human" || msg.source === "linear") return null;
+    if (msg.author !== OWNER || msg.author_kind !== "human" || msg.source === "linear") return null;
     const tickets = ticketsIn(msg.text);
     if (!tickets.length || !wantsAssignment(msg.text)) return null;
     const { target, note } = await this.targetFor(msg, channels);

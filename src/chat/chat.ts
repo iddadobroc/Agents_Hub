@@ -1,17 +1,18 @@
 /**
- * Chat between Davide, the Claude orchestrator and the Grok orchestrators.
+ * Chat between the owner, the Claude orchestrator and the Grok orchestrators.
  *
  * Grok orchestrators only live in Linear, so each Grok account has one fixed "channel" ticket in BOT. A chat message
  * for a Grok is mirrored there as a `**HUB CHAT #n**` comment (that comment is what wakes its routine); whatever the
  * Grok orchestrator writes on its channel ticket comes back into the chat. A paused account (deliver = false) keeps
- * its messages in a queue until Davide re-enables it.
+ * its messages in a queue until the owner re-enables it.
  */
 import type { Hub } from "../core/hub.js";
 import { json } from "../core/util.js";
 import { isHubDirective } from "../linear/parse.js";
 import type { TicketRouter } from "./assign.js";
+import { OWNER, OWNER_NAME } from "../core/owner.js";
 
-export type Participant = "davide" | "claude" | string; // string = Grok account email
+export type Participant = string; // the owner's handle (OWNER_HANDLE), "claude", or a Grok account email
 export interface ChatMessage {
   id: number;
   ts: Date;
@@ -62,7 +63,7 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, "");
 const MIRROR_RE = /^\s*\*\*HUB CHAT #\d+\*\*/;
 
 export class Chat {
-  /** Called after a message is stored (used to start the Claude runner on Davide's messages). */
+  /** Called after a message is stored (used to start the Claude runner on the owner's messages). */
   onMessage: ((m: ChatMessage) => void) | null = null;
 
   /** Webhooks per Grok account email (from .env); calls are made only right after a successful delivery. */
@@ -73,7 +74,7 @@ export class Chat {
   /** Cursor Cloud Agents transport, set when CURSOR_API_KEY is configured. */
   cursor: CursorTransport | null = null;
 
-  /** Routes the tickets Davide gives a bot in the chat (assignee + bot label in Linear, src/chat/assign.ts). */
+  /** Routes the tickets the owner gives a bot in the chat (assignee + bot label in Linear, src/chat/assign.ts). */
   router: TicketRouter | null = null;
 
   constructor(private hub: Hub, private webhookCaller: WebhookCaller = callWebhook) {}
@@ -105,15 +106,15 @@ export class Chat {
     return c ?? null;
   }
 
-  /** Display name of a participant: Davide, Claude, Grok1, Grok2. */
+  /** Display name of a participant: OWNER_NAME, Claude, Grok1, Grok2. */
   async nameOf(p: Participant, channels?: Channel[]): Promise<string> {
-    if (p === "davide") return "Davide";
+    if (p === OWNER) return OWNER_NAME;
     if (p === "claude") return "Claude";
     const ch = (channels ?? (await this.channels())).find((c) => c.account === p);
     return ch?.label ?? p.split("@")[0];
   }
 
-  /** Accepts "grok1"/"Grok2"/labels/emails/"claude"/"davide"/"all"; returns participant ids ([] = everyone). */
+  /** Accepts "grok1"/"Grok2"/labels/emails/"claude"/"owner"/"all"; returns participant ids ([] = everyone). */
   async resolveRecipients(to: string[] | undefined): Promise<Participant[]> {
     if (!to?.length) return [];
     const channels = await this.channels();
@@ -121,9 +122,9 @@ export class Chat {
     for (const raw of to) {
       const t = raw.trim().toLowerCase().replace(/^@/, "");
       if (t === "all" || t === "everyone" || t === "tutti") return [];
-      if (t === "claude" || t === "davide") { out.add(t); continue; }
+      if (t === "claude" || t === OWNER) { out.add(t); continue; }
       const ch = channels.find((c) => c.label.toLowerCase() === t || slug(c.label) === slug(t) || c.account === t || c.account.split("@")[0] === t);
-      if (!ch) throw new Error(`Unknown chat participant "${raw}". Use: ${["claude", "davide", ...channels.map((c) => c.label)].join(", ")}, all`);
+      if (!ch) throw new Error(`Unknown chat participant "${raw}". Use: ${["claude", OWNER, ...channels.map((c) => c.label)].join(", ")}, all`);
       out.add(ch.account);
     }
     return [...out];
@@ -133,7 +134,7 @@ export class Chat {
 
   /**
    * Post a message. `hold: true` (Claude's review digests): the message is NOT posted to the Grok channel and wakes
-   * nobody; it goes out together with Davide's next message to that Grok, or when he clicks "Send now".
+   * nobody; it goes out together with the owner's next message to that Grok, or when he clicks "Send now".
    */
   async post(m: { author: Participant; kind: ChatMessage["author_kind"]; text: string; recipients?: Participant[]; source?: string; sourceRef?: string; ts?: Date; meta?: Record<string, unknown>; hold?: boolean }) {
     const recipients = m.recipients ?? [];
@@ -146,10 +147,10 @@ export class Chat {
     const msg = rows[0];
     if (!msg) return null; // duplicate (already ingested)
     // Before delivery, so the bot already finds its label and assignee on the ticket when the message wakes it.
-    if (this.router && msg.author === "davide" && msg.author_kind === "human" && msg.source !== "linear") {
+    if (this.router && msg.author === OWNER && msg.author_kind === "human" && msg.source !== "linear") {
       try {
         const note = await this.router.fromChat(msg, await this.channels());
-        if (note) await this.post({ author: "davide", kind: "system", text: note, meta: { routing_for: msg.id } });
+        if (note) await this.post({ author: OWNER, kind: "system", text: note, meta: { routing_for: msg.id } });
       } catch (e) {
         console.error("[chat] ticket routing failed:", (e as Error).message);
       }
@@ -176,14 +177,14 @@ export class Chat {
     // System notes (pause/resume, runner errors) stay in the hub: they must never wake a Grok routine.
     if (msg.author_kind === "system") return;
     const channels = await this.channels();
-    const fromDavide = msg.author === "davide" && msg.author_kind === "human" && msg.source !== "linear";
+    const fromOwner = msg.author === OWNER && msg.author_kind === "human" && msg.source !== "linear";
     for (const ch of await this.grokTargets(msg)) {
       if (msg.meta?.hold) await this.setDelivery(msg.id, ch.account, { status: "held", reason: "goes with your next message" });
       else if (!this.reachable(ch)) await this.setDelivery(msg.id, ch.account, { status: "queued", reason: ch.transport === "cursor" ? "Cursor API not configured" : "no channel ticket" });
       else if (!ch.deliver) await this.setDelivery(msg.id, ch.account, { status: "queued", reason: `${ch.label} paused` });
       else {
-        // Davide is waking this Grok anyway: held digests go first, without a wake-up of their own.
-        if (fromDavide) await this.releaseHeld(ch, channels);
+        // The owner is waking this Grok anyway: held digests go first, without a wake-up of their own.
+        if (fromOwner) await this.releaseHeld(ch, channels);
         await this.send(msg, ch, channels);
       }
     }
@@ -242,7 +243,7 @@ export class Chat {
       "",
       msg.text,
       "",
-      `_Agents Hub chat (Davide, Claude, ${channels.map((c) => c.label).join(", ")}). Reply on this ticket; start with @claude or @davide to address one of us, otherwise everyone reads it._`,
+      `_Agents Hub chat (${OWNER_NAME}, Claude, ${channels.map((c) => c.label).join(", ")}). Reply on this ticket; start with @claude or @${OWNER} to address one of us, otherwise everyone reads it._`,
     ].join("\n");
     let commentId: string | null = null;
     try {
@@ -311,12 +312,12 @@ export class Chat {
 
   /**
    * A comment on a channel ticket. Written by the channel's account user = its Grok orchestrator; by another of
-   * Davide's users = Davide himself. Our own mirror comments are skipped. Leading @mentions pick the recipients.
+   * The owner's users = the owner himself. Our own mirror comments are skipped. Leading @mentions pick the recipients.
    */
   async ingestLinearComment(ticket: string, c: { id: string; body: string; created_at: string; author_email: string | null }, myAccounts: string[]) {
     const ch = await this.channelByTicket(ticket);
     if (!ch || !c.body || MIRROR_RE.test(c.body) || !c.author_email) return null;
-    // A HUB DIRECTIVE is an instruction to a bot posted by the hub, never a chat message (it is signed with Davide's account).
+    // A HUB DIRECTIVE is an instruction to a bot posted by the hub, never a chat message (it is signed with the owner's account).
     if (isHubDirective(c.body)) return null;
     // A comment the hub posted itself (even if edited later) is never a new message.
     const own = await this.hub.db.query(
@@ -327,7 +328,7 @@ export class Chat {
     const email = c.author_email.toLowerCase();
     let author: Participant, kind: ChatMessage["author_kind"];
     if (email === ch.account) { author = ch.account; kind = "grok"; }
-    else if (myAccounts.includes(email)) { author = "davide"; kind = "human"; }
+    else if (myAccounts.includes(email)) { author = OWNER; kind = "human"; }
     else return null;
     const { recipients, text } = await this.parseMentions(c.body);
     return this.post({ author, kind, text, recipients, source: "linear", sourceRef: `linear:${c.id}`, ts: new Date(c.created_at) });
@@ -335,12 +336,12 @@ export class Chat {
 
   async parseMentions(body: string): Promise<{ recipients: Participant[]; text: string }> {
     const channels = await this.channels();
-    const names: Record<string, Participant> = { claude: "claude", davide: "davide" };
+    const names: Record<string, Participant> = { claude: "claude", [OWNER]: OWNER };
     // "Grok 4.7" is mentioned as @grok47 (or by its Bot ID).
     for (const ch of channels) { names[ch.account.split("@")[0]] = ch.account; names[slug(ch.label)] = ch.account; names[ch.label.toLowerCase()] = ch.account; }
     const recipients = new Set<Participant>();
     let text = body.trim();
-    // Grok replies often start with a "Bot ID: grok-davide" line before the @mentions.
+    // Grok replies often start with a "Bot ID: grok-owner" line before the @mentions.
     const botLine = text.match(/^bot\s*id\s*[:=][^\n]*\n+/i);
     if (botLine) text = text.slice(botLine[0].length).trim();
     let m: RegExpMatchArray | null;

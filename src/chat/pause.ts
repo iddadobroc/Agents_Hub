@@ -1,4 +1,4 @@
-/** Davide's "Pause Claude" switch in Mission Control: no automatic Claude runs (chat replies, scheduled review, delivery checks). */
+/** The owner's "Pause Claude" switch in Mission Control: no automatic Claude runs (chat replies, scheduled review, delivery checks). */
 import type { Db } from "../db/client.js";
 
 const KEY = "claude:paused";

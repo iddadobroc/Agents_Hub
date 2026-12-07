@@ -25,15 +25,15 @@ afterEach(async () => { await db.close(); });
 const channelIssue = (identifier: string, comments: LinearIssue["comments"]): LinearIssue => ({
   linear_id: "u-" + identifier, identifier, title: "Agents Hub – chat", url: "https://linear.app/x", updated_at: new Date().toISOString(),
   description: null, status: "In Progress", status_type: "started", team: "BOT", assignee: "owner-2", assignee_email: A2,
-  parent: null, labels: ["recurring-job", "grok-davide"], comments,
+  parent: null, labels: ["recurring-job", "grok-owner"], comments,
 });
 
 describe("chat delivery", () => {
   it("posts to active Grok channels and queues for a paused account until it is resumed", async () => {
-    const m = (await chat.post({ author: "davide", kind: "human", text: "Start BOT-3010 with Founders Bot 1." }))!;
+    const m = (await chat.post({ author: "owner", kind: "human", text: "Start BOT-3010 with Founders Bot 1." }))!;
     expect(posted).toHaveLength(1);
     expect(posted[0].ticket).toBe("BOT-1002");
-    expect(posted[0].body).toMatch(new RegExp(`^\\*\\*HUB CHAT #${m.id}\\*\\* · Davide → everyone`));
+    expect(posted[0].body).toMatch(new RegExp(`^\\*\\*HUB CHAT #${m.id}\\*\\* · Owner → everyone`));
     expect(m.deliveries[A2].status).toBe("posted");
     expect(m.deliveries[A1]).toMatchObject({ status: "queued", reason: "Grok1 paused" });
 
@@ -42,7 +42,7 @@ describe("chat delivery", () => {
     expect((await chat.list()).at(-1)!.deliveries[A1].status).toBe("posted");
   });
 
-  it("holds a review digest until Davide's next message to that Grok, without a wake-up of its own", async () => {
+  it("holds a review digest until Owner's next message to that Grok, without a wake-up of its own", async () => {
     const wakes: unknown[] = [];
     chat = new Chat(hub, async (_wh, payload) => { wakes.push(payload); });
     chat.webhooks[A2] = { url: "https://example.test/wake", auth: "bearer" };
@@ -52,9 +52,9 @@ describe("chat delivery", () => {
     expect(posted).toHaveLength(0);
     expect(wakes).toHaveLength(0);
 
-    await chat.post({ author: "davide", kind: "human", text: "Start BOT-3006.", recipients: await chat.resolveRecipients(["grok2"]) });
-    expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`**HUB CHAT #${digest.id}** · Claude → Grok2`, expect.stringMatching(/Davide → Grok2/)]);
-    expect(wakes).toHaveLength(1); // only Davide's message wakes the Grok
+    await chat.post({ author: "owner", kind: "human", text: "Start BOT-3006.", recipients: await chat.resolveRecipients(["grok2"]) });
+    expect(posted.map((p) => p.body.split("\n")[0])).toEqual([`**HUB CHAT #${digest.id}** · Claude → Grok2`, expect.stringMatching(/Owner → Grok2/)]);
+    expect(wakes).toHaveLength(1); // only Owner's message wakes the Grok
   });
 
   it("sends a held message on Send now", async () => {
@@ -64,7 +64,7 @@ describe("chat delivery", () => {
   });
 
   it("never sends system notes to Linear", async () => {
-    const m = (await chat.post({ author: "davide", kind: "system", text: "Grok1 paused." }))!;
+    const m = (await chat.post({ author: "owner", kind: "system", text: "Grok1 paused." }))!;
     expect(posted).toEqual([]);
     expect(m.deliveries).toEqual({});
     await chat.setDeliver(A1, true);
@@ -72,9 +72,9 @@ describe("chat delivery", () => {
   });
 
   it("addresses only the chosen participants", async () => {
-    await chat.post({ author: "claude", kind: "claude", text: "Davide only.", recipients: await chat.resolveRecipients(["davide"]) });
+    await chat.post({ author: "claude", kind: "claude", text: "Owner only.", recipients: await chat.resolveRecipients(["owner"]) });
     expect(posted).toHaveLength(0);
-    await chat.post({ author: "davide", kind: "human", text: "Grok2 only.", recipients: await chat.resolveRecipients(["grok2"]) });
+    await chat.post({ author: "owner", kind: "human", text: "Grok2 only.", recipients: await chat.resolveRecipients(["grok2"]) });
     expect(posted.map((p) => p.ticket)).toEqual(["BOT-1002"]);
     await expect(chat.resolveRecipients(["grok9"])).rejects.toThrow(/Unknown chat participant/);
   });
@@ -89,14 +89,14 @@ describe("webhook wake-ups", () => {
     c2.webhooks[A2] = { url: "https://hooks.example/grok2", key: "k", auth: "bearer" };
     c2.webhooks[A1] = { url: "https://hooks.example/grok1", key: "k" };
 
-    const m = (await c2.post({ author: "claude", kind: "claude", text: "Start BOT-3010 with grok-davide-founders now." }))!;
+    const m = (await c2.post({ author: "claude", kind: "claude", text: "Start BOT-3010 with grok-owner-founders now." }))!;
     expect(calls).toHaveLength(1); // Grok1 is paused: queued, not woken
     expect(calls[0]).toMatchObject({ url: "https://hooks.example/grok2", payload: { event: "hub_chat_message", ticket: "BOT-1002", message_id: m.id, from: "Claude" } });
     expect(m.deliveries[A2]).toMatchObject({ status: "posted", wake: "ok" });
     expect(m.deliveries[A1].status).toBe("queued");
 
     fail = true;
-    const m2 = (await c2.post({ author: "davide", kind: "human", text: "again", recipients: [A2] }))!;
+    const m2 = (await c2.post({ author: "owner", kind: "human", text: "again", recipients: [A2] }))!;
     expect(m2.deliveries[A2]).toMatchObject({ status: "posted", wake: "failed", wake_error: "HTTP 500" });
   });
 
@@ -118,7 +118,7 @@ describe("webhook wake-ups", () => {
 
 describe("Linear → chat", () => {
   it("turns Grok orchestrator comments on its channel ticket into chat messages, with @mentions", async () => {
-    const mine = (await chat.post({ author: "davide", kind: "human", text: "Hi Grok2" }))!;
+    const mine = (await chat.post({ author: "owner", kind: "human", text: "Hi Grok2" }))!;
     const now = new Date().toISOString();
     await ingestIssue(hub, channelIssue("BOT-1002", [
       { id: "m1", body: posted[0].body, created_at: now, author: "Owner One", author_email: A1 }, // our own mirror: skipped
@@ -131,7 +131,7 @@ describe("Linear → chat", () => {
     ])); // idempotent
     const msgs = await chat.list();
     expect(msgs.map((m) => [m.author, m.author_kind])).toEqual([
-      ["davide", "human"], [A2, "grok"], [A2, "grok"], ["davide", "human"],
+      ["owner", "human"], [A2, "grok"], [A2, "grok"], ["owner", "human"],
     ]);
     expect(msgs[0].id).toBe(mine.id);
     expect(msgs[1]).toMatchObject({ recipients: ["claude"], text: "Founders Bot 1 started BOT-3010.", author_name: "Grok2" });
@@ -143,16 +143,16 @@ describe("Linear → chat", () => {
   it("never echoes a Linear comment back to Linear", async () => {
     await chat.setDeliver(A1, true);
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "e1", body: "Davide typing directly on Grok2's channel", created_at: new Date().toISOString(), author: "Owner One", author_email: A1 },
+      { id: "e1", body: "Owner typing directly on Grok2's channel", created_at: new Date().toISOString(), author: "Owner One", author_email: A1 },
       { id: "e2", body: "Grok2 reply to everyone", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
       { id: "e3", body: "@grok1 please take over BOT-9", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
     ]));
     expect(posted.map((p) => p.ticket)).toEqual(["BOT-1001"]); // only the explicit @grok1 mention travels
-    expect((await chat.list()).map((m) => m.author)).toEqual(["davide", A2, A2]);
+    expect((await chat.list()).map((m) => m.author)).toEqual(["owner", A2, A2]);
   });
 
   it("never re-reads its own comments, even after they are edited", async () => {
-    await chat.post({ author: "davide", kind: "human", text: "To Grok2", recipients: [A2] });
+    await chat.post({ author: "owner", kind: "human", text: "To Grok2", recipients: [A2] });
     const commentId = (await chat.list())[0].deliveries[A2].comment_id!;
     await ingestIssue(hub, channelIssue("BOT-1002", [
       { id: commentId, body: "_edited: please ignore_", created_at: new Date().toISOString(), author: "Owner One", author_email: A1 },
@@ -172,7 +172,7 @@ describe("Linear → chat", () => {
 });
 
 describe("Claude runner", () => {
-  it("answers Davide's messages and Groks that tag @claude, with the configured model and hub tools", async () => {
+  it("answers Owner's messages and Groks that tag @claude, with the configured model and hub tools", async () => {
     const calls: string[][] = [];
     const runner = new ClaudeRunner(hub, chat, {
       exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 5, timeoutMs: 10_000,
@@ -186,11 +186,11 @@ describe("Claude runner", () => {
     runner.kick = () => { kicks++; };
     chat.onMessage = (m) => runner.notify(m);
 
-    await chat.post({ author: "davide", kind: "human", text: "Start the test ticket" });
-    await chat.post({ author: "davide", kind: "human", text: "Only for Grok2", recipients: [A2] });
-    await chat.post({ author: "davide", kind: "system", text: "Grok1 paused." });
+    await chat.post({ author: "owner", kind: "human", text: "Start the test ticket" });
+    await chat.post({ author: "owner", kind: "human", text: "Only for Grok2", recipients: [A2] });
+    await chat.post({ author: "owner", kind: "system", text: "Grok1 paused." });
     await chat.post({ author: A2, kind: "grok", text: "@claude hi", recipients: ["claude"] });
-    await chat.post({ author: "davide", kind: "human", text: "Claude, status?", recipients: ["claude"] });
+    await chat.post({ author: "owner", kind: "human", text: "Claude, status?", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50)); // the Grok check is async
     expect(kicks).toBe(3);
 
@@ -203,18 +203,18 @@ describe("Claude runner", () => {
     expect(calls[1]).toEqual(expect.arrayContaining(["--resume", "s1"]));
   });
 
-  it("never answers history read back from Linear, and its fallback reply goes to Davide only", async () => {
+  it("never answers history read back from Linear, and its fallback reply goes to Owner only", async () => {
     let kicks = 0;
     const runner = new ClaudeRunner(hub, chat, {
       exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 5, timeoutMs: 10_000,
-      exec: async () => JSON.stringify({ result: "Only for Davide.", session_id: "x", is_error: false }),
+      exec: async () => JSON.stringify({ result: "Only for Owner.", session_id: "x", is_error: false }),
     });
     const realKick = runner.kick.bind(runner);
     runner.kick = () => { kicks++; };
     chat.onMessage = (m) => runner.notify(m);
-    // An old Linear comment by Davide's user (e.g. re-read after a rebuild): no reply.
+    // An old Linear comment by Owner's user (e.g. re-read after a rebuild): no reply.
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "old1", body: "something Davide typed hours ago", created_at: new Date(Date.now() - 2 * 3600e3).toISOString(), author: "Owner One", author_email: A1 },
+      { id: "old1", body: "something Owner typed hours ago", created_at: new Date(Date.now() - 2 * 3600e3).toISOString(), author: "Owner One", author_email: A1 },
     ]));
     expect(kicks).toBe(0);
     // A fresh one does trigger.
@@ -225,54 +225,54 @@ describe("Claude runner", () => {
     runner.kick = realKick;
     await runner.run();
     const reply = (await chat.list()).at(-1)!;
-    expect(reply).toMatchObject({ author: "claude", recipients: ["davide"] });
+    expect(reply).toMatchObject({ author: "claude", recipients: ["owner"] });
     expect(posted).toEqual([]); // nothing reached the Grok channels
   });
 
-  it("reads @claude after a Bot ID line, caps Claude-Grok exchanges without Davide, and stays silent while paused", async () => {
+  it("reads @claude after a Bot ID line, caps Claude-Grok exchanges without Owner, and stays silent while paused", async () => {
     const { setClaudePaused } = await import("../src/chat/pause.js");
     let kicks = 0;
     const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 50, maxGrokRepliesPerHour: 4, timeoutMs: 10_000, exec: async () => "{}" });
     runner.kick = () => { kicks++; };
     chat.onMessage = (m) => runner.notify(m);
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "g1", body: "Bot ID: grok-davide\n@claude BOT-3011 claimed. Any ruling on Example Co?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
+      { id: "g1", body: "Bot ID: grok-owner\n@claude BOT-3011 claimed. Any ruling on Example Co?", created_at: new Date().toISOString(), author: "owner-2", author_email: A2 },
     ]));
     const g = (await chat.list()).at(-1)!;
     expect(g).toMatchObject({ author: A2, author_kind: "grok", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50));
     expect(kicks).toBe(1);
 
-    // 4 Claude replies to Grok2 in the last hour without Davide → the next @claude doesn't start a run.
+    // 4 Claude replies to Grok2 in the last hour without Owner → the next @claude doesn't start a run.
     for (let i = 0; i < 4; i++) await chat.post({ author: "claude", kind: "claude", text: `reply ${i}`, recipients: [A2] });
     await chat.post({ author: A2, kind: "grok", text: "@claude again", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50));
     expect(kicks).toBe(1);
     const notes = (await chat.list()).filter((m) => /^Anti-loop:/.test(m.text));
-    expect(notes).toHaveLength(1); // Davide is told once, in the chat
-    expect(notes[0]).toMatchObject({ author: "claude", recipients: ["davide"] });
+    expect(notes).toHaveLength(1); // Owner is told once, in the chat
+    expect(notes[0]).toMatchObject({ author: "claude", recipients: ["owner"] });
     expect(notes[0].text).toContain("4 mie risposte");
-    // Davide writes (to Grok2) → the counter restarts.
-    await chat.post({ author: "davide", kind: "human", text: "go on", recipients: [A2] });
+    // Owner writes (to Grok2) → the counter restarts.
+    await chat.post({ author: "owner", kind: "human", text: "go on", recipients: [A2] });
     await chat.post({ author: A2, kind: "grok", text: "@claude question", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50));
     expect(kicks).toBe(2);
 
-    // Paused by Davide: nothing starts, not even his own messages.
+    // Paused by Owner: nothing starts, not even his own messages.
     await setClaudePaused(hub.db, true);
     runner.setPaused(true);
-    await chat.post({ author: "davide", kind: "human", text: "Claude?", recipients: ["claude"] });
+    await chat.post({ author: "owner", kind: "human", text: "Claude?", recipients: ["claude"] });
     await chat.post({ author: A2, kind: "grok", text: "@claude ping", recipients: ["claude"] });
     await new Promise((r) => setTimeout(r, 50));
     expect(kicks).toBe(2);
   });
 
-  it("uses the model and effort Davide picked for his message, and the defaults for a Grok's", async () => {
+  it("uses the model and effort Owner picked for his message, and the defaults for a Grok's", async () => {
     const calls: string[][] = [];
     const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "claude-opus-5-5", effort: "high", maxRunsPerHour: 50, timeoutMs: 10_000,
       exec: async (args) => { calls.push(args); return JSON.stringify({ result: "NO_REPLY", session_id: "s", is_error: false }); } });
     runner.kick = () => {};
-    await chat.post({ author: "davide", kind: "human", text: "Think hard", recipients: ["claude"], meta: { model: "claude-sonnet-5-5", effort: "max" } });
+    await chat.post({ author: "owner", kind: "human", text: "Think hard", recipients: ["claude"], meta: { model: "claude-sonnet-5-5", effort: "max" } });
     await runner.run();
     expect(calls[0][calls[0].indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
     expect(calls[0][calls[0].indexOf("--effort") + 1]).toBe("max");
@@ -280,7 +280,7 @@ describe("Claude runner", () => {
     await runner.run();
     expect(calls[1][calls[1].indexOf("--model") + 1]).toBe("claude-opus-5-5");
     expect(calls[1][calls[1].indexOf("--effort") + 1]).toBe("high");
-    // Davide changes "Replies to Groks" in Mission Control.
+    // Owner changes "Replies to Groks" in Mission Control.
     const { setGrokReplySettings } = await import("../src/chat/pause.js");
     await setGrokReplySettings(hub.db, { model: "claude-opus-5-5", effort: "xhigh" });
     await chat.post({ author: A2, kind: "grok", text: "@claude another", recipients: ["claude"] });
@@ -289,7 +289,7 @@ describe("Claude runner", () => {
   });
 
   it("never posts a directive on a chat channel ticket, and never reads a HUB DIRECTIVE as a chat message", async () => {
-    const bot = await hub.ensureAgent("grok-davide-founders@owner-2", { linear_label: "grok-davide-founders" });
+    const bot = await hub.ensureAgent("grok-owner-founders@owner-2", { linear_label: "grok-owner-founders" });
     // The bot's latest activity is a usage report on the channel ticket BOT-1002, before that it worked on BOT-77.
     await hub.addEvent({ agentId: bot.id, ticket: "BOT-77", type: "checkpoint", body: "rows 1-5", source: "linear", ts: new Date(Date.now() - 60e3) });
     await hub.addEvent({ agentId: bot.id, ticket: "BOT-1002", type: "usage", body: "usage report", source: "linear" });
@@ -299,7 +299,7 @@ describe("Claude runner", () => {
     // A directive comment that does sit on a channel ticket (old data) is not a chat message.
     const before = (await chat.list()).length;
     await ingestIssue(hub, channelIssue("BOT-1002", [
-      { id: "dir1", body: "**HUB DIRECTIVE #8** → `grok-davide-founders` (account owner-2) · correction\n\nAdd her.", created_at: new Date().toISOString(), author: "Owner One", author_email: A1 },
+      { id: "dir1", body: "**HUB DIRECTIVE #8** → `grok-owner-founders` (account owner-2) · correction\n\nAdd her.", created_at: new Date().toISOString(), author: "Owner One", author_email: A1 },
     ]));
     expect((await chat.list()).length).toBe(before);
   });
@@ -315,7 +315,7 @@ describe("Claude runner", () => {
   });
 
   it("never re-reads a comment the hub posted, after its delivery record is gone", async () => {
-    await chat.post({ author: "davide", kind: "human", text: "To Grok2", recipients: [A2] });
+    await chat.post({ author: "owner", kind: "human", text: "To Grok2", recipients: [A2] });
     const commentId = (await chat.list())[0].deliveries[A2].comment_id!;
     await db.query(`UPDATE chat_messages SET deliveries = '{}'`); // e.g. lost in a rebuild
     await ingestIssue(hub, channelIssue("BOT-1002", [
@@ -324,7 +324,7 @@ describe("Claude runner", () => {
     expect(await chat.list()).toHaveLength(1);
   });
 
-  it("uses the model Davide picked, logs each run, and resumes only with the same model", async () => {
+  it("uses the model Owner picked, logs each run, and resumes only with the same model", async () => {
     const calls: string[][] = [];
     const runner = new ClaudeRunner(hub, chat, {
       exe: null, cwd: ".", model: "claude-sonnet-5-5", maxRunsPerHour: 5, timeoutMs: 10_000,
@@ -333,17 +333,17 @@ describe("Claude runner", () => {
         return JSON.stringify({ result: "ok", session_id: "s-" + calls.length, total_cost_usd: 0.4, is_error: false, usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30 } });
       },
     });
-    await chat.post({ author: "davide", kind: "human", text: "Use Opus please", meta: { model: "claude-opus-5-5" } });
+    await chat.post({ author: "owner", kind: "human", text: "Use Opus please", meta: { model: "claude-opus-5-5" } });
     await runner.run();
     expect(calls[0]).toEqual(expect.arrayContaining(["--model", "claude-opus-5-5"]));
-    await chat.post({ author: "davide", kind: "human", text: "Same model again", meta: { model: "claude-opus-5-5" } });
+    await chat.post({ author: "owner", kind: "human", text: "Same model again", meta: { model: "claude-opus-5-5" } });
     await runner.run();
     expect(calls[1]).toEqual(expect.arrayContaining(["--resume", "s-1"]));
-    await chat.post({ author: "davide", kind: "human", text: "Now Haiku", meta: { model: "claude-haiku-5-5" } });
+    await chat.post({ author: "owner", kind: "human", text: "Now Haiku", meta: { model: "claude-haiku-5-5" } });
     await runner.run();
     expect(calls[2]).toEqual(expect.arrayContaining(["--model", "claude-haiku-5-5"]));
     expect(calls[2]).not.toContain("--resume");
-    await chat.post({ author: "davide", kind: "human", text: "Bogus model", meta: { model: "gpt-9" } });
+    await chat.post({ author: "owner", kind: "human", text: "Bogus model", meta: { model: "gpt-9" } });
     await runner.run();
     expect(calls[3]).toEqual(expect.arrayContaining(["--model", "claude-sonnet-5-5"]));
     const runs = await db.query<{ model: string; ok: boolean; cost_usd: string; output_tokens: string }>(`SELECT model, ok, cost_usd, output_tokens FROM chat_runs ORDER BY id`);
@@ -356,11 +356,11 @@ describe("Claude runner", () => {
     const runner = new ClaudeRunner(hub, chat, {
       exe: null, cwd: ".", model: "m", maxRunsPerHour: 5, timeoutMs: 10_000,
       exec: async () => mode === "text"
-        ? JSON.stringify({ result: "Ciao Davide, tutto fermo.", session_id: "s2", is_error: false })
+        ? JSON.stringify({ result: "Ciao Owner, tutto fermo.", session_id: "s2", is_error: false })
         : JSON.stringify({ result: "boom", is_error: true }),
     });
     await runner.run();
-    expect((await chat.list()).at(-1)).toMatchObject({ author: "claude", author_kind: "claude", text: "Ciao Davide, tutto fermo." });
+    expect((await chat.list()).at(-1)).toMatchObject({ author: "claude", author_kind: "claude", text: "Ciao Owner, tutto fermo." });
     mode = "error";
     await runner.run();
     expect((await chat.list()).at(-1)).toMatchObject({ author: "claude", author_kind: "system" });
@@ -369,7 +369,7 @@ describe("Claude runner", () => {
 });
 
 describe("Mission Control API", () => {
-  it("serves the live state and accepts Davide's messages", async () => {
+  it("serves the live state and accepts Owner's messages", async () => {
     const app = createApp({ hub, chat, baseUrl: "http://localhost:8787" });
     const res = await app.fetch(new Request("http://localhost:8787/api/chat", {
       method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:8787" },
@@ -389,7 +389,7 @@ describe("Mission Control API", () => {
     expect(live.models.map((m: any) => m.id)).toContain("claude-sonnet-5-5");
     expect(live.orchestrators[0].chat_replies_today).toBe(0);
     expect(Object.keys(live.claude_usage.windows)).toEqual(["five_hour", "today", "week"]);
-    expect(live.chat.find((m: any) => m.text === "Hello all")).toMatchObject({ author: "davide", recipient_names: ["Grok2"] });
+    expect(live.chat.find((m: any) => m.text === "Hello all")).toMatchObject({ author: "owner", recipient_names: ["Grok2"] });
     expect(live.orchestrators.map((o: any) => o.name)).toEqual(["Claude", "Grok1", "Grok2"]);
     expect(live.orchestrators[1]).toMatchObject({ state: "paused", channel_ticket: "BOT-1001" });
     const html = await (await app.fetch(new Request("http://localhost:8787/"))).text();
@@ -439,19 +439,19 @@ describe("cost guard", () => {
 });
 
 describe("run cap and decision batching", () => {
-  it("never caps Davide's own runs, caps Grok-started runs, and turns decision answers into one batched run", async () => {
+  it("never caps Owner's own runs, caps Grok-started runs, and turns decision answers into one batched run", async () => {
     const calls: string[][] = [];
     const runner = new ClaudeRunner(hub, chat, { exe: null, cwd: ".", model: "m", maxRunsPerHour: 2, timeoutMs: 10_000,
       exec: async (args) => { calls.push(args); return JSON.stringify({ result: "NO_REPLY", session_id: "s" + calls.length, is_error: false }); } });
-    // Davide's messages: 3 runs with a cap of 2, all answered.
-    for (let i = 0; i < 3; i++) { await chat.post({ author: "davide", kind: "human", text: "hi " + i, recipients: ["claude"] }); runner.kick("davide"); await runner.run(); }
+    // Owner's messages: 3 runs with a cap of 2, all answered.
+    for (let i = 0; i < 3; i++) { await chat.post({ author: "owner", kind: "human", text: "hi " + i, recipients: ["claude"] }); runner.kick("owner"); await runner.run(); }
     expect(calls).toHaveLength(3);
     // Grok-started runs: the 3rd is refused.
     for (let i = 0; i < 3; i++) { runner.kick("grok"); await runner.run(); }
     expect(calls).toHaveLength(5);
     expect((await chat.list()).some((m) => /automatic replies to the Groks per hour/.test(m.text))).toBe(true);
     // A decision answer: the run is told to apply every decided item, not just the latest.
-    await chat.post({ author: "davide", kind: "human", text: "Decision D-1 … → Merge", recipients: ["claude"], meta: { decision: 1 } });
+    await chat.post({ author: "owner", kind: "human", text: "Decision D-1 … → Merge", recipients: ["claude"], meta: { decision: 1 } });
     runner.kick("decision"); await runner.run();
     const prompt = calls.at(-1)![calls.at(-1)!.indexOf("-p") + 1];
     expect(prompt).toContain('list_decisions(status:["decided"])');

@@ -3,6 +3,7 @@
  * Your own values (owner name, time zone, the Linear users of your Grok accounts and their chat channel tickets) live in
  * orchestrator/grok-accounts.json, and organisation-specific rules in orchestrator/grok-protocol-local.md. Both are
  * local and not published (gitignored). The local rules replace the {{LOCAL_RULES}} line, or the line is dropped.
+ * The owner's chat handle and Grok bot label prefix come from .env (OWNER_HANDLE, OWNER_BOT_PREFIX).
  *
  * grok-accounts.json:
  *   { "owner": "Alex", "timezone": "London",
@@ -10,6 +11,7 @@
  *                   { "user": "alex-2", "short": "alex-2", "channel": "BOT-102" } ] }
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { OWNER, BOT_PREFIX } from "../src/core/owner.js";
 
 interface Account { user: string; short: string; channel: string }
 interface Settings { owner: string; timezone: string; accounts: Account[] }
@@ -29,7 +31,7 @@ const body = (parts.slice(1).join("\n---\n").trim() + "\n").replace(/^\{\{LOCAL_
 
 s.accounts.forEach((a, i) => {
   const vars: Record<string, string> = {
-    CHANNEL: a.channel, ACCOUNT_USER: a.user, ACCOUNT_SHORT: a.short, OWNER: s.owner, TIMEZONE: s.timezone,
+    CHANNEL: a.channel, ACCOUNT_USER: a.user, ACCOUNT_SHORT: a.short, OWNER: s.owner, OWNER_HANDLE: OWNER, BOT_PREFIX, TIMEZONE: s.timezone,
     GROK1_USER: s.accounts[0]?.user ?? "", GROK2_USER: s.accounts[1]?.user ?? "",
   };
   const file = `orchestrator/grok-protocol-account${i + 1}.md`;

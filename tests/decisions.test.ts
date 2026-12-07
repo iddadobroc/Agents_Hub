@@ -25,11 +25,11 @@ afterEach(async () => { await db.close(); });
 const issue = (identifier: string, comments: LinearIssue["comments"]): LinearIssue => ({
   linear_id: "u-" + identifier, identifier, title: "Founders batch", url: "https://linear.app/x", updated_at: new Date().toISOString(),
   description: null, status: "In Progress", status_type: "started", team: "BOT", assignee: "Owner One", assignee_email: A1,
-  parent: null, labels: ["grok-davide-founders-2"], comments,
+  parent: null, labels: ["grok-owner-founders-2"], comments,
 });
 
 describe("decisions queue", () => {
-  it("Claude asks, Davide answers with a button, Claude gets the answer and closes the item", async () => {
+  it("Claude asks, Owner answers with a button, Claude gets the answer and closes the item", async () => {
     const { decision: d } = await fileDecision(hub, { askedBy: "claude-orchestrator", title: "Merge e2e_3 into testerarmy?", context: "Same domain e2e.com since Nov.",
       options: [{ key: "merge", label: "Merge" }, { key: "keep", label: "Keep both" }], recommended: "merge", ticket: "bot-3012", category: "merge" });
     expect(d).toMatchObject({ status: "open", recommended: "merge", ticket: "BOT-3012" });
@@ -38,8 +38,8 @@ describe("decisions queue", () => {
     chat.onMessage = (m) => { seen.push(m); };
     const out = await decide(hub, chat, d.id, "merge", "keep the claimed one");
     expect(out).toMatchObject({ status: "decided", decision: "merge", decision_label: "Merge", decision_note: "keep the claimed one" });
-    // The answer is a message from Davide to Claude (starts a Claude run), never posted to a Grok channel.
-    expect(seen[0]).toMatchObject({ author: "davide", author_kind: "human", recipients: ["claude"] });
+    // The answer is a message from Owner to Claude (starts a Claude run), never posted to a Grok channel.
+    expect(seen[0]).toMatchObject({ author: "owner", author_kind: "human", recipients: ["claude"] });
     expect(seen[0].text).toContain(`Decision D-${d.id}`);
     expect(seen[0].text).toContain("→ Merge");
     expect(seen[0].text).toContain(`close_decision(${d.id}`);
@@ -53,10 +53,10 @@ describe("decisions queue", () => {
   it("a Grok bot asks with a hub block; the answer goes to its Grok orchestrator's channel; a decision_done block closes it", async () => {
     const block = { type: "decision", title: "Create FluentIT without a website?", context: "Only a yep.so page.",
       options: ["Create with placeholder website", "Skip it"], recommended: "a", category: "data", priority: "high" };
-    await ingestIssue(hub, issue("BOT-3013", [{ id: "q1", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify(block) + "\n```",
+    await ingestIssue(hub, issue("BOT-3013", [{ id: "q1", body: "Bot ID: grok-owner-founders-2\n```hub\n" + JSON.stringify(block) + "\n```",
       created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]));
     const [d] = await listDecisions(hub);
-    expect(d).toMatchObject({ asked_by: "grok-davide-founders-2@owner", account: A1, ticket: "BOT-3013", priority: "high", recommended: "a" });
+    expect(d).toMatchObject({ asked_by: "grok-owner-founders-2@owner", account: A1, ticket: "BOT-3013", priority: "high", recommended: "a" });
     expect(d.options.map((o) => o.label)).toEqual(["Create with placeholder website", "Skip it"]);
 
     await decide(hub, chat, d.id, "a");
@@ -65,7 +65,7 @@ describe("decisions queue", () => {
     expect(posted[0].body).toContain(`Decision D-${d.id} (BOT-3013)`);
     expect(posted[0].body).toContain('{"type":"decision_done","id":' + d.id);
 
-    await ingestIssue(hub, issue("BOT-3013", [{ id: "q2", body: "Bot ID: grok-davide-founders-2\n```hub\n" + JSON.stringify({ type: "decision_done", id: d.id, note: "created fluentit" }) + "\n```",
+    await ingestIssue(hub, issue("BOT-3013", [{ id: "q2", body: "Bot ID: grok-owner-founders-2\n```hub\n" + JSON.stringify({ type: "decision_done", id: d.id, note: "created fluentit" }) + "\n```",
       created_at: new Date().toISOString(), author: "Owner One", author_email: A1 }]));
     expect((await listDecisions(hub, { status: ["done"] }))[0]).toMatchObject({ id: d.id, done_note: "created fluentit" });
   });

@@ -8,15 +8,15 @@ const A1 = "owner@example.com", A2 = "owner-2@example.com";
 const DEF = { limit_usd: 1000, warn_pct: 80, stop_pct: 95 };
 
 describe("on-demand budget (both Grok accounts together)", () => {
-  it("warns at 80%, stops every grok-davide bot at 95% once per cycle, and resumes on Davide's command", async () => {
+  it("warns at 80%, stops every grok-owner bot at 95% once per cycle, and resumes on Owner's command", async () => {
     const db = await openDb({ dir: "memory://" });
     const posted: { ticket: string; body: string }[] = [];
     const hub = new Hub(db, { async postComment(t, b) { posted.push({ ticket: t, body: b }); return "c" + posted.length; } }, { myAccounts: [A1, A2] });
     const chat = new Chat(hub);
     await chat.setChannel({ account: A1, label: "Grok1", ticket: "BOT-1001", deliver: true });
     await chat.setChannel({ account: A2, label: "Grok2", ticket: "BOT-1002", deliver: true });
-    const bot1 = await hub.ensureAgent("grok-davide-founders@owner", { linear_label: "grok-davide-founders" });
-    const bot2 = await hub.ensureAgent("grok-davide-enhancement@owner-2", { linear_label: "grok-davide-enhancement" });
+    const bot1 = await hub.ensureAgent("grok-owner-founders@owner", { linear_label: "grok-owner-founders" });
+    const bot2 = await hub.ensureAgent("grok-owner-enhancement@owner-2", { linear_label: "grok-owner-enhancement" });
     const other = await hub.ensureAgent("grok-colleague-founders@colleague", { linear_label: "grok-colleague-founders" });
     await db.query(`UPDATE agents SET account = $2 WHERE id = $1`, [bot1.id, A1]);
     await db.query(`UPDATE agents SET account = $2 WHERE id = $1`, [bot2.id, A2]);
@@ -28,11 +28,11 @@ describe("on-demand budget (both Grok accounts together)", () => {
     await report(A1, 500, "r1"); await report(A2, 100, "r2");
     expect((await checkOnDemand(hub, chat, DEF, [A1, A2])).level).toBe("ok");
 
-    // $500 + $320 = $820 ≥ 80%: one warning to Davide, bots keep running.
+    // $500 + $320 = $820 ≥ 80%: one warning to Owner, bots keep running.
     await report(A2, 320, "r3");
     expect((await checkOnDemand(hub, chat, DEF, [A1, A2])).level).toBe("warn");
     await checkOnDemand(hub, chat, DEF, [A1, A2]);
-    const warnings = (await chat.list()).filter((m) => m.recipients.includes("davide") && /Attenzione/.test(m.text));
+    const warnings = (await chat.list()).filter((m) => m.recipients.includes("owner") && /Attenzione/.test(m.text));
     expect(warnings).toHaveLength(1);
     expect((await hub.agentById(bot1.id))!.status).toBe("active");
 
@@ -49,7 +49,7 @@ describe("on-demand budget (both Grok accounts together)", () => {
     await checkOnDemand(hub, chat, DEF, [A1, A2]); // no second stop
     expect(posted.length).toBe(n);
 
-    // Davide raises the limit and resumes.
+    // Owner raises the limit and resumes.
     await setOnDemandSettings(hub, { ...DEF, limit_usd: 1500 });
     const after = await resumeAfterStop(hub, chat, DEF, [A1, A2]);
     expect(after.level).toBe("ok");

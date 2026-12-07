@@ -163,6 +163,7 @@ Fill in `.env` (every variable is described in `.env.example`):
 
 | Variable | Purpose |
 |---|---|
+| `OWNER_HANDLE`, `OWNER_NAME`, `OWNER_BOT_PREFIX` | You: your chat handle (`@handle`), the name Claude and the bots use for you, and the label prefix of your Grok bots (default `grok-<handle>`). |
 | `LINEAR_API_KEY`, `LINEAR_TEAM_KEYS` | Linear key and the team keys to sync (e.g. `BOT`). Without it the hub still works (MCP, dashboard, Claude usage) but doesn't see bot comments or post directives. |
 | `LINEAR_WORKSPACE` | The slug in your Linear URLs (`linear.app/<slug>/…`), for ticket links in Mission Control. |
 | `MY_ACCOUNTS` | Emails of the Linear users your bot accounts post as, comma separated, one per Grok account. Each becomes a chat channel (Grok1, Grok2, …). Dashboard and reviews default to these. |
@@ -240,7 +241,6 @@ Each test file opens its own embedded database: on a machine short of memory, or
 ## Status and ideas
 
 The hub runs locally for one owner. Postgres support is already there for a shared deployment. Next ideas:
-Linear webhooks instead of polling, registering the hub as a Linear agent app, an A2A Agent Card so other agent
-platforms can join, and making the owner's chat handle and the orchestrator label pattern configurable. Ideas
-borrowed from mcp_agent_mail (leases and acknowledged messages), OpenAI Symphony (stall detection, claim
+Linear webhooks instead of polling, registering the hub as a Linear agent app, and an A2A Agent Card so other agent
+platforms can join. Ideas borrowed from mcp_agent_mail (leases and acknowledged messages), OpenAI Symphony (stall detection, claim
 reconciliation), Twining MCP (typed blackboard), LiteLLM (soft/hard budgets) and Langfuse (sampled LLM-judge scores).
