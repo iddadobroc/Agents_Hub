@@ -361,13 +361,15 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
     }, async ({ since_id, limit }) => ok({ channels: await chat.channels(), messages: await chat.list({ sinceId: since_id, limit: limit ?? 40 }) }));
 
     server.registerTool("chat_post", {
-      description: "ORCHESTRATOR. Write in the Agents Hub chat as Claude. `to`: any of " + OWNER + ", grok1, grok2, neon, grok47 (labels from chat_read), or [\"all\"] for everyone (never reaches the Cursor agents); omitted = " + OWNER_NAME + " only. neon / grok47 are Cursor Cloud Agents: the message steers their running agent, follows up an idle one, or starts a new paid agent run. A message to a Grok is posted on its Linear channel ticket and wakes its orchestrator routine. You may write to the Groks whenever it helps the work (" + OWNER_NAME + "'s orders, corrections, review digests, questions), unless " + OWNER_NAME + " has stopped you or them; an account " + OWNER_NAME + " paused keeps it queued. Optional `hold: true`: shown in the chat but posted only with " + OWNER_NAME + "'s next message to that Grok (or Send now).",
+      description: "ORCHESTRATOR. Write in the Agents Hub chat under your own name (claude-orchestrator → Claude; another orchestrator agent such as astra-orchestrator → its own chat participant, e.g. Astra). `to`: any of " + OWNER + ", grok1, grok2, neon, grok47 (labels from chat_read), or [\"all\"] for everyone (never reaches the Cursor agents); omitted = " + OWNER_NAME + " only. neon / grok47 are Cursor Cloud Agents: the message steers their running agent, follows up an idle one, or starts a new paid agent run. A Linear app agent (label from chat_read) may be shared with colleagues: the message wakes it in its thread on its channel ticket, under " + OWNER_NAME + "'s name; jobs it runs in a Slack thread are steered in that thread, not here. A message to a Grok is posted on its Linear channel ticket and wakes its orchestrator routine. You may write to the Groks whenever it helps the work (" + OWNER_NAME + "'s orders, corrections, review digests, questions), unless " + OWNER_NAME + " has stopped you or them; an account " + OWNER_NAME + " paused keeps it queued. Optional `hold: true`: shown in the chat but posted only with " + OWNER_NAME + "'s next message to that Grok (or Send now).",
       inputSchema: { text: z.string().min(1).max(6000), to: z.array(z.string()).optional(), hold: z.boolean().optional() },
     }, async ({ text, to, hold }) => {
       try {
         // Omitted `to` = the owner only: a Claude reply must never reach (and wake) a Grok by accident.
         const recipients = to?.length ? await chat.resolveRecipients(to) : [OWNER];
-        const m = await chat.post({ author: "claude", kind: "claude", text, recipients, source: "mcp", hold: hold === true });
+        const me = await chatIdentity(chat, agent.name);
+        const m = await chat.post({ author: me.author, kind: me.kind, text, recipients, source: "mcp", hold: hold === true,
+          ...(me.kind === "claude" ? {} : { meta: { orchestrator: agent.name } }) });
         return ok({ id: m?.id, deliveries: m?.deliveries });
       } catch (e) {
         return fail((e as Error).message);
@@ -401,4 +403,17 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   }, async () => ok({ agents: await hub.listAgents() }));
 
   return server;
+}
+
+/**
+ * Who an orchestrator agent is in the hub chat. claude-orchestrator (and claude-* agents) post as Claude; another
+ * orchestrator posts as the chat participant named like it ("astra-orchestrator" → the channel labelled "Astra"),
+ * so Astra working from Grok Build signs its own messages instead of appearing as Claude.
+ */
+export async function chatIdentity(chat: Chat, agentName: string): Promise<{ author: string; kind: "claude" | "grok" }> {
+  const base = agentName.toLowerCase().replace(/-orchestrator$/, "");
+  if (base === "claude" || base.startsWith("claude-")) return { author: "claude", kind: "claude" };
+  const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const ch = (await chat.channels()).find((c) => slug(c.label) === base || c.account === base || c.account.split("@")[0] === base);
+  return ch ? { author: ch.account, kind: "grok" } : { author: "claude", kind: "claude" };
 }

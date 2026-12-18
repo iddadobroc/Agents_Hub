@@ -8,7 +8,7 @@
  * reported. Without a bot named, a message to a Grok orchestrator sets only the assignee and leaves the label to it.
  */
 import type { Hub } from "../core/hub.js";
-import type { Channel, ChatMessage } from "./chat.js";
+import { NAMED_ONLY, type Channel, type ChatMessage } from "./chat.js";
 import { BOT_LABEL_RE } from "../linear/parse.js";
 import { OWNER } from "../core/owner.js";
 
@@ -86,6 +86,7 @@ export class TicketRouter {
       const b = this.opts.cursorBots.find((x) => x.id === ch.account);
       return b ? { target: { account: b.account, label: b.id, name: ch.label } } : {};
     }
+    if (ch.transport === "linear-app") return { note: `${ch.label} takes work from the message itself: no label or assignee set` };
     if (ch.transport === "linear-bot") {
       const t = await this.linearBotTarget(ch);
       return t ? { target: t } : {};
@@ -108,7 +109,7 @@ export class TicketRouter {
     if (c) return { account: c.account, label: c.id, name: c.display };
     const lb = channels.find((x) => x.transport === "linear-bot" && x.account === l);
     if (lb) return this.linearBotTarget(lb);
-    for (const ch of channels.filter((x) => x.transport !== "cursor" && x.transport !== "linear-bot")) {
+    for (const ch of channels.filter((x) => !NAMED_ONLY.has(x.transport ?? "linear"))) {
       const bot = (await this.grokBots(ch)).find((b) => b.label === l);
       if (bot) return { account: ch.account, label: bot.label, name: bot.display || bot.label };
     }

@@ -40,3 +40,7 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# --- Grok Build (Cursor) local config: holds the hub token ---
+.cursor/
+AGENTS.md

@@ -10,10 +10,11 @@ import os from "node:os";
 import path from "node:path";
 import type { Hub } from "../core/hub.js";
 import type { Chat, ChatMessage } from "./chat.js";
-import { limitsFromStream, saveLimits } from "../usage/claude-limits.js";
+import { limitsFromStream, saveLimits, loadLimits } from "../usage/claude-limits.js";
 import { isClaudePaused, getGrokReplySettings } from "./pause.js";
 import { coresignalTool, claudeChildEnv } from "../core/paths.js";
 import { OWNER, OWNER_NAME } from "../core/owner.js";
+import { USAGE_LIMIT_RE, resetFromError, outUntilFromLimits, type Standby } from "./standby.js";
 
 /** Tools of the background Claude: hub, Linear, PROD Dealroom ("Dealroom Tools"), web, skills, LinkedIn lookup script. */
 export const CHAT_TOOLS = ["mcp__agents-hub", "mcp__claude_ai_Linear", "mcp__claude_ai_Dealroom_Tools", "Skill", "Read", "Glob", "Grep",
@@ -158,6 +159,8 @@ export class ClaudeRunner {
   private child: ChildProcess | null = null;
   private nextTrigger: "owner" | "decision" | "grok" | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** Standby orchestrator (src/chat/standby.ts): takes Claude's messages while Claude is out of usage. */
+  standby: Standby | null = null;
 
   constructor(private hub: Hub, private chat: Chat, private opts: RunnerOptions) {
     this.state = { enabled: Boolean(opts.exe || opts.exec), running: false, startedAt: null, lastRunAt: null, lastError: opts.exe || opts.exec ? null : "Claude Code not found (set CLAUDE_EXE)", lastCostUsd: null, lastModel: null, defaultModel: opts.model, lastEffort: null, defaultEffort: isChatEffort(opts.effort) ? opts.effort! : "high", runsLastHour: 0, paused: false };
@@ -179,13 +182,33 @@ export class ClaudeRunner {
     if (this.state.paused) return;
     // A message read back from Linear only counts if it is fresh (never answer history after a resync/rebuild).
     if (m.source === "linear" && Date.now() - new Date(m.ts).getTime() > 30 * 60e3) return;
+    let trigger: "owner" | "decision" | "grok";
     if (m.author === OWNER && m.author_kind === "human") {
       if (m.recipients.length && !m.recipients.includes("claude")) return;
       // Answers from the decisions queue: wait a minute so several clicks are applied in ONE run.
-      this.kick(m.meta?.decision != null ? "decision" : "owner");
-      return;
+      trigger = m.meta?.decision != null ? "decision" : "owner";
+    } else if (m.author_kind === "grok" && m.recipients.includes("claude")) trigger = "grok";
+    else return;
+    if (this.standby) { void this.route(m, trigger); return; }
+    if (trigger === "grok") void this.kickForGrok(m.author);
+    else this.kick(trigger);
+  }
+
+  /** With a standby configured: Claude, or the standby bot while Claude is out of usage. */
+  private async route(m: ChatMessage, trigger: "owner" | "decision" | "grok") {
+    try {
+      if (await this.standby!.active()) {
+        // The standby bot's own @claude (a question for Claude, a "For Claude:" line) waits for Claude: no loop.
+        if (m.author === this.standby!.opts.bot) return;
+        if (trigger === "decision") { await this.standby!.deferDecision(); return; }
+        await this.standby!.relay(m, trigger === "grok" ? "grok" : "owner");
+        return;
+      }
+    } catch (e) {
+      console.error("[standby]", (e as Error).message);
     }
-    if (m.author_kind === "grok" && m.recipients.includes("claude")) void this.kickForGrok(m.author);
+    if (trigger === "grok") await this.kickForGrok(m.author);
+    else this.kick(trigger);
   }
 
   private async kickForGrok(account: string) {
@@ -244,13 +267,14 @@ export class ClaudeRunner {
     this.state.lastError = null;
     const before = await this.lastClaudeId();
     let runId: number | null = null;
+    let latestRef: { id: number; fromGrok: boolean } | null = null;
     try {
       const day = new Date().toISOString().slice(0, 10);
       const [kv] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'chat:claude_session'`);
       const prev = kv ? JSON.parse(kv.value) as { day: string; id: string; model?: string; at?: string; resumes?: number } : null;
       // The latest message addressed to Claude: from the owner (to Claude or everyone) or a Grok tagging @claude.
-      const [latest] = await this.hub.db.query<{ text: string; meta: Record<string, unknown> | null; author: string; author_kind: string }>(
-        `SELECT text, meta, author, author_kind FROM chat_messages
+      const [latest] = await this.hub.db.query<{ id: number; text: string; meta: Record<string, unknown> | null; author: string; author_kind: string }>(
+        `SELECT id, text, meta, author, author_kind FROM chat_messages
          WHERE (author = $1 AND author_kind = 'human' AND (recipients = '[]'::jsonb OR recipients ? 'claude'))
             OR (author_kind = 'grok' AND recipients ? 'claude')
          ORDER BY id DESC LIMIT 1`,
@@ -269,7 +293,11 @@ export class ClaudeRunner {
       this.state.lastModel = model;
       const [run] = await this.hub.db.query<{ id: number }>(`INSERT INTO chat_runs (model) VALUES ($1) RETURNING id`, [model]);
       runId = Number(run.id);
-      const prompt = PROMPT + (!latest ? "" : fromGrok
+      // Handover: the standby bot answered for Claude while it was out of usage.
+      const win = this.standby ? await this.standby.lastWindow() : null;
+      latestRef = latest ? { id: latest.id, fromGrok } : null;
+      const handover = win ? `\n\nWhile you had no usage (${win.since} → ${win.until}) ${(await this.standby!.label()) ?? "the standby bot"} answered in your place. Read the chat messages of that window (chat_read) and pick up what it left for you (lines "For Claude:", proposals ${OWNER_NAME} approved, decision answers to apply) before or along with the message below.` : "";
+      const prompt = PROMPT + handover + (!latest ? "" : fromGrok
         ? `\n\nThis run was started by ${grokLabel ?? "a Grok orchestrator"} tagging you. Its message:\n"""\n${latest.text.slice(0, 1500)}\n"""\nIf it asks you something, needs a ruling, or reports a problem you can help with, answer it with chat_post(to:["${grokLabel ?? "grok2"}"]) in English, short and concrete (you may give instructions; ${OWNER_NAME} decides which account and bots get NEW work). If it only confirms or reports status and needs no answer, post nothing and end your final message with exactly NO_REPLY. Tell ${OWNER_NAME} (to:["${OWNER}"]) only if they must decide something.`
         : latest.meta?.decision != null
           ? `\n\n${OWNER_NAME} answered items in their decisions queue. Call list_decisions(status:["decided"]) and apply EVERY item asked by claude-orchestrator (not only the latest), each exactly as chosen (read the note), then close_decision(id, note) for each. Items asked by Grok bots are applied by them: skip those. Finish with ONE short chat_post to ${OWNER_NAME} (in Italian) listing what you applied, one line per D-id.`
@@ -298,6 +326,10 @@ export class ClaudeRunner {
           [JSON.stringify({ day, id: res.session_id, model, at: new Date().toISOString(), resumes: resume ? (prev?.resumes ?? 0) + 1 : 0 })]);
       }
       if (res.is_error) throw new Error(String(res.result ?? "Claude run failed").slice(0, 300));
+      if (this.standby) {
+        await this.standby.markBack("Claude answered");
+        if (win) await this.standby.handoverDone();
+      }
       // If the session answered in its final text instead of calling chat_post, publish that text.
       if (!fromGrok && (await this.lastClaudeId()) === before && typeof res.result === "string" && res.result.trim() && !/NO_REPLY\s*$/.test(res.result)) {
         await this.chat.post({ author: "claude", kind: "claude", text: res.result.trim(), recipients: [OWNER] });
@@ -306,7 +338,16 @@ export class ClaudeRunner {
       this.state.lastError = (e as Error).message.slice(0, 300);
       if (runId) await this.hub.db.query(`UPDATE chat_runs SET finished_at = COALESCE(finished_at, now()), ok = false, error = $2 WHERE id = $1`, [runId, this.state.lastError]);
       await this.hub.db.query(`DELETE FROM kv WHERE key = 'chat:claude_session'`); // start fresh next time
-      await this.chat.post({ author: "claude", kind: "system", text: `I couldn't answer: ${this.state.lastError}` });
+      // Out of usage: the standby bot takes this message (and the next ones until the limit resets).
+      if (this.standby && USAGE_LIMIT_RE.test(this.state.lastError) && (await this.standby.mode()) !== "off" && (await this.standby.label())) {
+        const until = resetFromError(this.state.lastError) ?? outUntilFromLimits(await loadLimits(this.hub.db));
+        await this.standby.markOut(this.state.lastError.replace(/\|\d{10}\b/, "").slice(0, 120), until);
+        const [m] = latestRef ? await this.hub.db.query<ChatMessage>(`SELECT * FROM chat_messages WHERE id = $1`, [latestRef.id]) : [];
+        if (m && m.meta?.decision == null) await this.standby.relay(m, latestRef!.fromGrok ? "grok" : "owner");
+        else if (m) await this.standby.deferDecision();
+      } else {
+        await this.chat.post({ author: "claude", kind: "system", text: `I couldn't answer: ${this.state.lastError}` });
+      }
     } finally {
       this.state.running = false;
       this.state.lastRunAt = new Date().toISOString();

@@ -27,13 +27,16 @@ function cursorBots(): { id: string; label: string; display: string; model: stri
 /**
  * Linear-only bots with a chat channel (ChatGPT Dots), as a JSON array in LINEAR_BOTS (kept in .env), e.g.
  * [{"id":"gpt-owner-dot","label":"Dot","ticket":"BOT-123"}]: chat messages for them are posted on their channel ticket.
+ * A Linear app agent (a Linear app user, e.g. a shared team agent) also has `email` (its app user, which signs its comments) and `mention` (its Linear
+ * profile URL): the hub mentions it once, then talks to it in that comment thread (= its agent session).
  */
-function linearBots(): { id: string; label: string; ticket: string }[] {
+function linearBots(): { id: string; label: string; ticket: string; email?: string; mention?: string }[] {
   const raw = process.env.LINEAR_BOTS;
   if (!raw) return [];
   try {
     return (JSON.parse(raw) as Record<string, unknown>[]).filter((b) => b.id && b.ticket)
-      .map((b) => ({ id: String(b.id).toLowerCase(), label: String(b.label ?? b.id), ticket: String(b.ticket).toUpperCase() }));
+      .map((b) => ({ id: String(b.id).toLowerCase(), label: String(b.label ?? b.id), ticket: String(b.ticket).toUpperCase(),
+        ...(b.email && b.mention ? { email: String(b.email).toLowerCase(), mention: String(b.mention) } : {}) }));
   } catch (e) {
     console.error("[config] LINEAR_BOTS is not valid JSON:", (e as Error).message);
     return [];
@@ -86,6 +89,16 @@ export const config = {
     maxGrokRepliesPerHour: num("CHAT_MAX_GROK_REPLIES_PER_HOUR", 15),
     // Long enough for small fixes in Linear/Dealroom, not for big jobs (those need the owner's OK first).
     timeoutMs: num("CHAT_TIMEOUT_SECONDS", 900) * 1000,
+  },
+  /**
+   * Standby orchestrator (src/chat/standby.ts): the Cursor bot that answers for Claude while Claude has no usage.
+   * STANDBY_BOT = its Bot ID (default: the Cursor bot labelled "Astra"); STANDBY_MODE auto | on | off (Mission Control
+   * overrides it); STANDBY_MAX_GROK_PER_HOUR caps the relays started by Grok messages.
+   */
+  standby: {
+    bot: process.env.STANDBY_BOT || "",
+    mode: process.env.STANDBY_MODE || "auto",
+    maxGrokPerHour: num("STANDBY_MAX_GROK_PER_HOUR", 6),
   },
   /** Opus 5.5 quality check as soon as one of your bots posts DONE (src/review/delivery-check.ts). */
   /** Combined on-demand budget of the owner's Grok accounts per billing cycle. Editable in Mission Control. */

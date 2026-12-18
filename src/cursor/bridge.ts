@@ -9,6 +9,7 @@
  *  - directives: a HUB DIRECTIVE for a Cursor bot is also steered into its live agent, so it reads it at once.
  * Uses a user API key (CURSOR_API_KEY, Cloud Agents permission). No admin key needed.
  */
+import { createHash } from "node:crypto";
 import type { Hub, Agent } from "../core/hub.js";
 import type { Chat, ChatMessage, Channel, Delivery, CursorTransport } from "../chat/chat.js";
 import { OWNER, OWNER_NAME } from "../core/owner.js";
@@ -41,6 +42,11 @@ export interface CursorOptions {
   cycleDay?: number;
   /** Default pool sizes in USD until the owner calibrates them in Mission Control. */
   poolSizes?: Partial<Record<"other" | "cursor", number>>;
+  /** Timeout of the POSTs that hand an agent a message (new agent, follow-up, steer). Cursor answers them slowly:
+   *  an agent start took ~90 s on 11 Dec. Reads keep 30 s. Default 150 s. */
+  sendTimeoutMs?: number;
+  /** After such a POST timed out and the message is not in the conversation yet: wait this long, look once more. */
+  recheckMs?: number;
 }
 
 interface ApiAgent { id: string; name?: string; status?: string; url?: string; createdAt?: string; updatedAt?: string; latestRunId?: string; repos?: { url: string }[] }
@@ -49,7 +55,8 @@ interface Row { agent_id: string; bot: string | null; name: string | null; statu
 
 const TERMINAL = new Set(["FINISHED", "ERROR", "CANCELLED", "EXPIRED"]);
 const REPLY_NOTE =
-  "_Agents Hub chat. Your final message of this run is posted back to the hub chat as yours: start it with @claude or @" + OWNER + " " +
+  "_Agents Hub chat. Your final message of this run is posted back to the hub chat as yours; if this reaches you while you work, " +
+  "your next message is posted at once, so answer it in one short message first, then go on. Start with @claude or @" + OWNER + " " +
   "when one of us must act (otherwise it is read as FYI). Keep it short; work details stay in the Linear ticket._";
 
 export class CursorBridge implements CursorTransport {
@@ -71,12 +78,12 @@ export class CursorBridge implements CursorTransport {
 
   // ───────────── API ─────────────
 
-  async api<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  async api<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
     const res = await this.fetch(this.base + path, {
       method,
       headers: { authorization: `Bearer ${this.opts.apiKey}`, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     if (!res.ok) {
@@ -87,6 +94,56 @@ export class CursorBridge implements CursorTransport {
       throw err;
     }
     return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  private get sendTimeout() { return this.opts.sendTimeoutMs ?? 150_000; }
+
+  /**
+   * Hand a message to an agent (POST /runs, follow-up or steer). Cursor may accept it after the client gave up
+   * (11 Dec: #5695 reached the agent although its delivery said "aborted due to timeout"). So a timeout is not a
+   * failure by itself: the message counts as delivered when `marker` shows up in the agent's conversation.
+   */
+  private async sendRun<T>(agentId: string, body: object, marker: string): Promise<T | { late: true }> {
+    try {
+      return await this.api<T>("POST", `/v1/agents/${agentId}/runs`, body, this.sendTimeout);
+    } catch (e) {
+      if (!isTimeout(e)) throw e;
+      if (await this.landed(agentId, marker)) return { late: true };
+      throw new Error(`Cursor API POST /v1/agents/${agentId}/runs timed out after ${Math.round(this.sendTimeout / 1000)} s and the message is not in the conversation`);
+    }
+  }
+
+  /** Is a user message holding `marker` in the agent's conversation? Looks now and once more after recheckMs. */
+  private async landed(agentId: string, marker: string): Promise<boolean> {
+    for (const wait of [0, this.opts.recheckMs ?? 20_000]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        const conv = await this.api<{ messages?: { type: string; text?: string }[] }>("GET", `/v0/agents/${agentId}/conversation`);
+        if (conv.messages?.some((m) => m.type === "user_message" && m.text?.includes(marker))) return true;
+      } catch { /* look again */ }
+    }
+    return false;
+  }
+
+  /** The agent a timed-out POST /v1/agents may still have created (found by its exact name). */
+  private async createdLate(name: string): Promise<ApiAgent | null> {
+    for (const wait of [0, this.opts.recheckMs ?? 20_000]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        const list = await this.api<{ items?: ApiAgent[] }>("GET", "/v1/agents?limit=10&includeArchived=false");
+        const a = list.items?.find((x) => x.name === name);
+        if (a) return a;
+      } catch { /* look again */ }
+    }
+    return null;
+  }
+
+  /** One send at a time per bot: a second message must not start a second agent while the first start is pending. */
+  private lanes = new Map<string, Promise<unknown>>();
+  private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const p = (this.lanes.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
+    this.lanes.set(key, p.catch(() => undefined));
+    return p;
   }
 
   // ───────────── setup ─────────────
@@ -143,38 +200,69 @@ export class CursorBridge implements CursorTransport {
   async deliver(msg: ChatMessage, ch: Channel, from: string, to: string): Promise<Delivery> {
     const b = this.bot(ch.account);
     if (!b) return { status: "failed", reason: `no Cursor bot ${ch.account}` };
+    return this.serial(b.id, () => this.deliverNow(msg, b, from, to));
+  }
+
+  private async steer(agentId: string, text: string, marker: string, at: string): Promise<Delivery> {
+    const r = await this.sendRun<{ delivery: string; runId?: string }>(agentId, { prompt: { text }, delivery: "steer" }, marker);
+    if ("late" in r) return { status: "posted", via: "cursor steer", agent_id: agentId, at, reason: "API timed out; found in the conversation" };
+    return { status: "posted", via: r.delivery === "steered" ? "cursor steer" : "cursor queued", agent_id: agentId, run_id: r.runId, at };
+  }
+
+  private async deliverNow(msg: ChatMessage, b: CursorBot, from: string, to: string): Promise<Delivery> {
     const text = this.envelope(msg, from, to);
+    const marker = `**HUB CHAT #${msg.id}**`;
     const cur = await this.currentAgent(b.id);
     const at = new Date().toISOString();
-    if (cur?.status === "ACTIVE") {
-      const r = await this.api<{ delivery: string; runId?: string }>("POST", `/v1/agents/${cur.agent_id}/runs`, { prompt: { text }, delivery: "steer" });
-      return { status: "posted", via: r.delivery === "steered" ? "cursor steer" : "cursor queued", agent_id: cur.agent_id, run_id: r.runId, at };
-    }
+    if (cur?.status === "ACTIVE") return this.steer(cur.agent_id, text, marker, at);
+    // A follow-up replaces latest_run_id: post the finished run's reply first, or it is lost when messages come faster
+    // than the poll (a run's answer once never reached the chat).
+    if (cur) await this.reportRun(cur, b).catch((e) => console.error("[cursor] reply before follow-up:", (e as Error).message));
     const fresh = cur?.updated_at && Date.now() - new Date(cur.updated_at).getTime() < (this.opts.followupHours ?? 12) * 3600e3;
     if (cur && fresh) {
       try {
-        const r = await this.api<{ run: ApiRun }>("POST", `/v1/agents/${cur.agent_id}/runs`, { prompt: { text } });
-        await this.hub.db.query(`UPDATE cursor_agents SET status = 'ACTIVE', latest_run_id = $2 WHERE agent_id = $1`, [cur.agent_id, r.run.id]);
-        return { status: "posted", via: "cursor follow-up", agent_id: cur.agent_id, run_id: r.run.id, at };
+        const r = await this.sendRun<{ run: ApiRun }>(cur.agent_id, { prompt: { text } }, marker);
+        let runId: string | undefined;
+        if ("late" in r) {
+          const a = await this.api<ApiAgent>("GET", `/v1/agents/${cur.agent_id}`).catch(() => null);
+          runId = a?.latestRunId;
+        } else runId = r.run.id;
+        await this.hub.db.query(`UPDATE cursor_agents SET status = 'ACTIVE', latest_run_id = COALESCE($2, latest_run_id) WHERE agent_id = $1`, [cur.agent_id, runId ?? null]);
+        return { status: "posted", via: "cursor follow-up", agent_id: cur.agent_id, run_id: runId, at, ...("late" in r ? { reason: "API timed out; found in the conversation" } : {}) };
       } catch (e) {
         if ((e as { status?: number }).status !== 409) throw e;
-        const r = await this.api<{ delivery: string; runId?: string }>("POST", `/v1/agents/${cur.agent_id}/runs`, { prompt: { text }, delivery: "steer" });
-        return { status: "posted", via: "cursor steer", agent_id: cur.agent_id, run_id: r.runId, at };
+        return this.steer(cur.agent_id, text, marker, at);
       }
     }
     // No live conversation: only the owner or Claude start a new (paid) agent; a Grok's message waits for one.
-    if (msg.author_kind !== "human" && msg.author_kind !== "claude") {
+    // Exceptions: a standby relay (Claude out of usage) and a post by another orchestrator agent (e.g. Astra in Grok Build).
+    if (msg.author_kind !== "human" && msg.author_kind !== "claude" && !msg.meta?.standby && !msg.meta?.orchestrator) {
       return { status: "failed", reason: `${b.label} has no live Cursor agent: ${OWNER_NAME} or Claude must start one` };
     }
     const repo = this.opts.repoUrl || (await this.lastRepo(b.id));
-    const created = await this.api<{ agent: ApiAgent; run: ApiRun }>("POST", "/v1/agents", {
-      name: `${b.display} · hub chat #${msg.id}`.slice(0, 100),
-      prompt: { text: this.preamble(b) + text },
-      model: { id: b.model, params: Object.entries(b.params).map(([id, value]) => ({ id, value })) },
-      ...(repo ? { repos: [{ url: repo }] } : {}),
-    });
+    const name = `${b.display} · hub chat #${msg.id}`.slice(0, 100);
+    let created: { agent: ApiAgent; run?: ApiRun };
+    let late = false;
+    try {
+      created = await this.api<{ agent: ApiAgent; run: ApiRun }>("POST", "/v1/agents", {
+        name,
+        prompt: { text: this.preamble(b) + text },
+        model: { id: b.model, params: Object.entries(b.params).map(([id, value]) => ({ id, value })) },
+        ...(repo ? { repos: [{ url: repo }] } : {}),
+      }, this.sendTimeout);
+    } catch (e) {
+      // A start can outlast the timeout and still happen: find the agent by name before calling it failed.
+      if (!isTimeout(e)) throw e;
+      const a = await this.createdLate(name);
+      if (!a) throw new Error(`Cursor API POST /v1/agents timed out after ${Math.round(this.sendTimeout / 1000)} s and no agent "${name}" was created`);
+      created = { agent: a };
+      late = true;
+    }
     await this.upsert({ ...created.agent, status: "ACTIVE", latestRunId: created.run?.id ?? created.agent.latestRunId }, { bot: b.id, byHub: true });
-    return { status: "posted", via: "cursor new agent", agent_id: created.agent.id, run_id: created.run?.id, at };
+    return {
+      status: "posted", via: "cursor new agent", agent_id: created.agent.id, run_id: created.run?.id ?? created.agent.latestRunId, at,
+      ...(late ? { reason: "API timed out; agent found by name" } : {}),
+    };
   }
 
   /** Repo of the bot's latest agent (Cursor environments are tied to a repo). */
@@ -197,10 +285,10 @@ export class CursorBridge implements CursorTransport {
     if (!b) return null;
     const cur = await this.currentAgent(b.id);
     if (!cur || cur.status !== "ACTIVE") return null; // idle or none: the bot reads it on the ticket at its next start
-    await this.api("POST", `/v1/agents/${cur.agent_id}/runs`, {
+    await this.sendRun(cur.agent_id, {
       prompt: { text: `${comment}\n\n_Apply it now and ack it (\`{"type":"ack","directive":${id}}\`) in your next Linear comment._` },
       delivery: "steer",
-    });
+    }, `"directive":${id}}`);
     return cur.agent_id;
   }
 
@@ -208,10 +296,11 @@ export class CursorBridge implements CursorTransport {
   async stopRunning(botId: string): Promise<string | null> {
     const cur = await this.currentAgent(botId);
     if (!cur || cur.status !== "ACTIVE") return null;
-    await this.api("POST", `/v1/agents/${cur.agent_id}/runs`, {
-      prompt: { text: "**STOP — " + OWNER_NAME + " paused you in the Agents Hub.** Finish the item you are on, post a CHECKPOINT on the ticket (with the usage block), then stop and wait. Don't start anything new until a message says you can resume." },
+    const stamp = `(stop ${new Date().toISOString()})`;
+    await this.sendRun(cur.agent_id, {
+      prompt: { text: "**STOP — " + OWNER_NAME + " paused you in the Agents Hub.** Finish the item you are on, post a CHECKPOINT on the ticket (with the usage block), then stop and wait. Don't start anything new until a message says you can resume. " + stamp },
       delivery: "steer",
-    });
+    }, stamp);
     return cur.agent_id;
   }
 
@@ -257,6 +346,7 @@ export class CursorBridge implements CursorTransport {
         const bot = row.attributed ? row.bot : await this.attribute(row);
         const b = this.bot(bot);
         if (!b) continue;
+        await this.replySteers(row, b);
         await this.reportRun(row, b);
         await this.readUsage(row, b);
       }
@@ -274,7 +364,11 @@ export class CursorBridge implements CursorTransport {
     if (!row.latest_run_id || row.latest_run_id === row.reported_run_id) return;
     const run = await this.api<ApiRun>("GET", `/v1/agents/${row.agent_id}/runs/${row.latest_run_id}`);
     if (!TERMINAL.has(run.status)) return;
-    await this.hub.db.query(`UPDATE cursor_agents SET reported_run_id = $2 WHERE agent_id = $1`, [row.agent_id, run.id]);
+    // Claimed atomically: the poll and a follow-up may report the same run at the same moment.
+    const claimed = await this.hub.db.query(
+      `UPDATE cursor_agents SET reported_run_id = $2 WHERE agent_id = $1 AND reported_run_id IS DISTINCT FROM $2 RETURNING agent_id`, [row.agent_id, run.id],
+    );
+    if (!claimed.length) return;
     const ended = run.updatedAt ? new Date(run.updatedAt) : new Date();
     if (ended < this.startedAt && !row.created_by_hub) return;
     const link = row.url ?? `https://cursor.com/agents/${row.agent_id}`;
@@ -282,13 +376,67 @@ export class CursorBridge implements CursorTransport {
       await this.chat.post({ author: "system", kind: "system", text: `${b.label}: Cursor run ${run.status.toLowerCase()} without a reply (${link}).`, sourceRef: `cursor:${run.id}` });
       return;
     }
+    // Already in the chat as the answer to a message steered into this run (the agent's last words were that answer).
+    const [dup] = await this.hub.db.query(
+      `SELECT 1 FROM chat_messages WHERE source = 'cursor' AND meta->>'cursor_agent' = $1 AND meta->>'raw_sha' = $2 LIMIT 1`, [row.agent_id, sha(run.result)],
+    );
+    if (dup) return;
     let body = run.result.trim();
+    // Nothing to say (e.g. a standby reply to a Grok status note): the run ends without a chat message.
+    if (/(^|\n)\s*NO_REPLY\s*$/.test(body)) return;
     if (body.length > 3500) body = body.slice(0, 3500) + "…";
     const { recipients, text } = await this.chat.parseMentions(body);
     await this.chat.post({
       author: b.id, kind: "grok", text: `${text}\n\n_(${b.display} · [Cursor agent](${link}))_`, recipients,
       source: "cursor", sourceRef: `cursor:${run.id}`, ts: ended, meta: { cursor_agent: row.agent_id },
     });
+  }
+
+  /**
+   * A chat message steered into a running agent is answered inside the same run, which may last a whole batch: its
+   * final reply would reach the chat only at the end. Post the agent's first message after each steered chat message
+   * now, as "Re #N" (one answer may cover several messages steered before it). Steers older than 12 h are dropped.
+   */
+  private async replySteers(row: Row, b: CursorBot) {
+    const pending = await this.hub.db.query<{ id: number }>(
+      `SELECT id FROM chat_messages WHERE deliveries->$1->>'via' = 'cursor steer' AND deliveries->$1->>'agent_id' = $2
+         AND deliveries->$1->>'replied_by' IS NULL AND (deliveries->$1->>'at')::timestamptz > now() - interval '12 hours' ORDER BY id`,
+      [b.id, row.agent_id],
+    );
+    if (!pending.length) return;
+    const conv = await this.api<{ messages?: { type: string; text?: string }[] }>("GET", `/v0/agents/${row.agent_id}/conversation`);
+    const msgs = conv.messages ?? [];
+    const link = row.url ?? `https://cursor.com/agents/${row.agent_id}`;
+    let waiting: number[] = [];
+    for (const m of msgs) {
+      if (m.type === "user_message") {
+        for (const p of pending) if (m.text?.includes(`**HUB CHAT #${p.id}**`) && !waiting.includes(p.id)) waiting.push(p.id);
+        continue;
+      }
+      if (m.type !== "assistant_message" || !m.text?.trim() || !waiting.length) continue;
+      let body = m.text.trim();
+      if (/(^|\n)\s*NO_REPLY\s*$/.test(body)) {
+        for (const id of waiting) {
+          await this.hub.db.query(`UPDATE chat_messages SET deliveries = jsonb_set(deliveries, ARRAY[$2::text, 'replied_by'], to_jsonb('NO_REPLY'::text)) WHERE id = $1`, [id, b.id]);
+        }
+        waiting = [];
+        continue;
+      }
+      if (body.length > 3500) body = body.slice(0, 3500) + "…";
+      const { recipients, text } = await this.chat.parseMentions(body);
+      const re = /^re\s*#\d+/i.test(text) ? "" : `Re ${waiting.map((id) => `#${id}`).join(", ")} `;
+      const reply = await this.chat.post({
+        author: b.id, kind: "grok", text: `${re}${text}\n\n_(${b.display} · [Cursor agent](${link}) · still working)_`, recipients,
+        source: "cursor", sourceRef: `cursor-steer:${row.agent_id}:${waiting[0]}`, meta: { cursor_agent: row.agent_id, raw_sha: sha(m.text) },
+      });
+      for (const id of waiting) {
+        await this.hub.db.query(
+          `UPDATE chat_messages SET deliveries = jsonb_set(deliveries, ARRAY[$2::text, 'replied_by'], to_jsonb($3::text)) WHERE id = $1`,
+          [id, b.id, String(reply?.id ?? "posted")],
+        );
+      }
+      waiting = [];
+    }
   }
 
   /** Tokens and cost per run → usage rows of the bot (source_ref per run, so re-reads replace, never add). */
@@ -318,7 +466,7 @@ export class CursorBridge implements CursorTransport {
     this.timer = setInterval(() => void this.poll(), intervalSec * 1000);
     // Admin usage events are aggregated hourly by Cursor: read them every 30 minutes.
     if (this.opts.adminKey) {
-      void this.adminPoll();
+      void this.loadAdminGood().then(() => this.adminPoll());
       setInterval(() => void this.adminPoll(), 30 * 60e3);
     }
   }
@@ -359,7 +507,9 @@ export class CursorBridge implements CursorTransport {
       byBot[r.agent.split("@")[0]] = (byBot[r.agent.split("@")[0]] ?? 0) + r.cost;
       costs[poolOf(r.model)] += r.cost;
     }
-    const admin = this.admin;
+    // A failed Admin read (or a restart before the first one) keeps the last good snapshot of this cycle: the Cloud
+    // Agents runs alone miss the IDE usage, so falling back to them made the % drop (Neon 91% → ~56%, 10 Dec).
+    const admin = this.admin?.ok ? this.admin : this.adminGood;
     if (admin?.ok && admin.cycleStart === start.toISOString()) return { source: "admin", costs: { ...admin.pools }, byBot };
     return { source: "cloud_agents", costs, byBot };
   }
@@ -377,7 +527,17 @@ export class CursorBridge implements CursorTransport {
 
   // ───────────── Admin API (team key with read:*): every usage event of the owner's user ─────────────
 
-  admin: { ok: boolean; error?: string; at: string; cycleStart: string; pools: Record<PoolKey, number>; byModel: Record<string, { cents: number; tokens: number; events: number }>; onDemandCents?: number } | null = null;
+  admin: AdminSnapshot | null = null;
+  /** Last successful Admin read (also kept in kv across restarts). */
+  adminGood: AdminSnapshot | null = null;
+  private adminRetry: ReturnType<typeof setTimeout> | null = null;
+
+  private async loadAdminGood() {
+    try {
+      const [r] = await this.hub.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = 'cursor:admin_last_good'`);
+      if (r) this.adminGood = JSON.parse(r.value);
+    } catch { /* none yet */ }
+  }
 
   async adminPoll() {
     if (!this.opts.adminKey) return;
@@ -421,8 +581,17 @@ export class CursorBridge implements CursorTransport {
         onDemandCents = s.teamMemberSpend?.find((x) => x.email?.toLowerCase() === email?.toLowerCase())?.spendCents;
       } catch { /* optional */ }
       this.admin = { ok: true, at: new Date().toISOString(), cycleStart: start.toISOString(), pools, byModel, onDemandCents };
+      this.adminGood = this.admin;
+      await this.hub.db.query(
+        `INSERT INTO kv (key, value) VALUES ('cursor:admin_last_good', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [JSON.stringify(this.admin)],
+      ).catch(() => undefined);
     } catch (e) {
       this.admin = { ok: false, error: (e as Error).message.slice(0, 200), at: new Date().toISOString(), cycleStart: start.toISOString(), pools: { other: 0, cursor: 0 }, byModel: {} };
+      // Retry sooner than the 30-minute cycle.
+      if (!this.adminRetry) {
+        this.adminRetry = setTimeout(() => { this.adminRetry = null; void this.adminPoll(); }, 5 * 60e3);
+        this.adminRetry.unref?.();
+      }
     }
   }
 
@@ -445,7 +614,11 @@ export class CursorBridge implements CursorTransport {
     });
     return {
       error: this.lastError, source, cycle_start: start.toISOString(), cycle_end: end.toISOString(), pools,
-      admin: this.opts.adminKey ? (this.admin ? { ok: this.admin.ok, error: this.admin.error ?? null, at: this.admin.at, on_demand_usd: this.admin.onDemandCents != null ? this.admin.onDemandCents / 100 : null } : { ok: false, error: "not read yet", at: null, on_demand_usd: null }) : null,
+      admin: this.opts.adminKey ? (this.admin || this.adminGood ? {
+        ok: this.admin?.ok ?? false, error: this.admin?.error ?? (this.admin ? null : "not read yet since restart"), at: this.admin?.at ?? null,
+        data_at: this.adminGood?.at ?? null, // the read the pools come from when the latest one failed
+        on_demand_usd: (this.admin?.ok ? this.admin : this.adminGood)?.onDemandCents != null ? (this.admin?.ok ? this.admin : this.adminGood)!.onDemandCents! / 100 : null,
+      } : { ok: false, error: "not read yet", at: null, data_at: null, on_demand_usd: null }) : null,
       bots: this.opts.bots.map((b) => {
         const ch = channels.find((c) => c.account === b.id);
         const a = agents.find((x) => x.bot === b.id);
@@ -456,6 +629,19 @@ export class CursorBridge implements CursorTransport {
 }
 
 export type PoolKey = "other" | "cursor";
+
+export interface AdminSnapshot {
+  ok: boolean; error?: string; at: string; cycleStart: string; pools: Record<PoolKey, number>;
+  byModel: Record<string, { cents: number; tokens: number; events: number }>; onDemandCents?: number;
+}
+
+const sha = (s: string) => createHash("sha1").update(s.trim()).digest("hex");
+
+/** fetch aborted by AbortSignal.timeout (TimeoutError) or by an abort that names a timeout. */
+function isTimeout(e: unknown): boolean {
+  const err = e as { name?: string; message?: string } | null;
+  return err?.name === "TimeoutError" || err?.name === "AbortError" || /aborted due to timeout|timed? ?out/i.test(err?.message ?? "");
+}
 
 export interface UsageEvent {
   model: string;

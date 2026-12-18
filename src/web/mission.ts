@@ -280,7 +280,7 @@ textarea:focus{border-color:var(--muted)}
     <div id="bots"></div>
   </section>
   <aside class="chat">
-    <div class="chat-head"><b>Chat</b><span style="color:var(--muted);font-size:12px">You, Claude, the Grok orchestrators and the Cursor agents</span><div class="people" id="people"></div></div>
+    <div class="chat-head"><b>Chat</b><span style="color:var(--muted);font-size:12px">You, Claude, the Grok orchestrators and the other agents</span><div class="people" id="people"></div></div>
     <div id="msgs" class="msgs"></div>
     <div id="typing" class="typing"></div>
     <form class="compose" id="compose">
@@ -438,17 +438,22 @@ function renderOrchs() {
   // Don't rebuild the cards while a menu on them is open (it would close under the cursor).
   if (document.activeElement && document.activeElement.tagName === "SELECT" && el.contains(document.activeElement)) return;
   // Cursor agents (Neon, Grok 4.7) are chat participants but not orchestrators: their card is under "Other agents".
-  const cards = live.orchestrators.filter((o) => o.transport !== "cursor" && o.transport !== "linear-bot").map((o) => {
+  const cards = live.orchestrators.filter((o) => o.id === "claude" || o.transport === "linear").map((o) => {
     if (o.id === "claude") {
-      const st = o.state === "thinking" ? 'Writing<span class="thinkdots"><b></b><b></b><b></b></span>' : o.state === "paused" ? '<b style="color:var(--warn)">Paused</b> · no automatic replies, review or checks' : o.state === "online" ? "Online · answers you and the Groks" : "Offline";
+      const sel = (id, list, cur) => '<select class="chip" id="' + id + '">' + list.map((m) => '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.label) + "</option>").join("") + "</select>";
+      const sb = o.standby;
+      const sbOn = sb && sb.active && o.state !== "paused";
+      const st = sbOn ? '<b style="color:var(--warn)">' + (sb.out ? "Out of usage" : "Standby on") + "</b> · " + esc(sb.label) + " answers for Claude" + (sb.out ? " until " + esc(new Date(sb.out.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })) : "")
+        : o.state === "thinking" ? 'Writing<span class="thinkdots"><b></b><b></b><b></b></span>' : o.state === "paused" ? '<b style="color:var(--warn)">Paused</b> · no automatic replies, review or checks' : o.state === "online" ? "Online · answers you and the Groks" : "Offline";
+      const sbPick = sb ? '<div class="pick" title="Who answers for Claude when Claude has no usage left. Auto: ' + esc(sb.label) + ' only while Claude is out; On: always; Off: never."><span>Standby</span>' +
+        sel("standbymode", [{ id: "auto", label: sb.label + " · auto" }, { id: "on", label: sb.label + " · on now" }, { id: "off", label: "Off" }], sb.mode) + "</div>" : "";
       const L = o.limits || {};
       const modelName = (id) => (live.models || []).find((m) => m.id === id)?.label || id || "–";
-      const sel = (id, list, cur) => '<select class="chip" id="' + id + '">' + list.map((m) => '<option value="' + esc(m.id) + '"' + (m.id === cur ? " selected" : "") + ">" + esc(m.label) + "</option>").join("") + "</select>";
       return card({
         ava: avatar("claude"), dot: o.state, name: "Claude", tag: modelName(o.model) + (o.effort ? " · " + o.effort : ""), role: o.role, status: st,
         rings: [ring(L.five_hour?.used_pct, "var(--claude)", "5-hour"), ring(L.seven_day?.used_pct, "var(--claude)", "weekly")],
         lines: ["Chat replies today: <b>" + (o.chat_replies_today || 0) + "</b>" + deliveryLine(o.delivery_checks).replace("<br>", " · ")],
-        extra: '<div class="pick" title="Model and effort Claude uses when a Grok tags @claude"><span>Replies to Groks</span>' + sel("grokmodel", live.models || [], o.grok_reply?.model) + sel("grokeffort", live.efforts || [], o.grok_reply?.effort) + "</div>",
+        extra: '<div class="pick" title="Model and effort Claude uses when a Grok tags @claude"><span>Replies to Groks</span>' + sel("grokmodel", live.models || [], o.grok_reply?.model) + sel("grokeffort", live.efforts || [], o.grok_reply?.effort) + "</div>" + sbPick,
         actions: ['<button class="btn" id="claudepause" data-paused="' + (o.state === "paused") + '" title="Stop or restart the automatic work of Claude (chat replies, scheduled review, checks) to save usage">' + (o.state === "paused" ? "Resume" : "Pause") + "</button>"],
       });
     }
@@ -517,6 +522,23 @@ function renderOrchs() {
       lines, actions,
     }));
   }
+  // Linear app agents: shared with colleagues, so the card shows only the owner's tickets and chat, and Pause
+  // only holds hub messages (it never stops the agent itself).
+  for (const o of live.orchestrators.filter((x) => x.transport === "linear-app")) {
+    const b = live.bots.find((x) => x.name === o.id);
+    const last = b && b.last;
+    cards.push(card({
+      ava: '<div class="ava" style="background:#111;box-shadow:inset 0 0 0 3px #7c3aed">' + esc(o.name.slice(0, 2)) + "</div>",
+      dot: o.state === "online" || (b && b.state === "working") ? "online" : "idle", name: o.name, role: "Linear and Slack agent · shared with the team",
+      status: !o.deliver ? '<b style="color:var(--warn)">Hub messages paused</b>' : b && b.state === "working" ? "Working" : "Idle",
+      lines: [
+        'Chat channel <a href="/tickets/' + esc(o.channel_ticket) + '">' + esc(o.channel_ticket) + "</a>",
+        last ? "Last: " + (last.ticket ? '<a href="/tickets/' + esc(last.ticket) + '">' + esc(last.ticket) + "</a> · " : "") + esc(last.text) + " · " + ago(last.ts) : null,
+        o.last_message_at ? "Last chat reply " + ago(o.last_message_at) : null,
+        '<span style="color:var(--muted)">Work done in Slack threads does not show here</span>',
+      ], actions: [],
+    }));
+  }
   el.innerHTML = cards.join("");
   el.querySelectorAll("button[data-agent]").forEach((b) => b.onclick = async () => {
     b.disabled = true;
@@ -532,6 +554,13 @@ function renderOrchs() {
     await refresh();
   };
   if (gm) gm.onchange = saveGrok;
+  const sm = document.getElementById("standbymode");
+  if (sm) sm.onchange = async () => {
+    if (sm.value === "on" && !confirm("Switch the standby on now? Every message for Claude goes to the standby bot (paid Cursor pool) until you set it back to auto or off.")) { await refresh(); return; }
+    await fetch("/api/claude/standby", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: sm.value }) }).catch(() => {});
+    sm.blur();
+    await refresh();
+  };
   if (ge) ge.onchange = saveGrok;
   const cal = document.getElementById("calibrate");
   if (cal) cal.onclick = async () => {
@@ -578,8 +607,11 @@ const STATE_TEXT = { working: "working", finished: "finished ✓", recent: "acti
 function renderBots() {
   const groups = {};
   for (const b of live.bots) (groups[b.group || b.account || "claude"] ||= []).push(b);
-  // "Other agents" (Cursor and other non-Grok bots) last, after the Grok accounts and Claude workers.
-  if (groups.other) { const o = groups.other; delete groups.other; groups.other = o; }
+  // Grok accounts in channel order (Grok1, Grok2…, not by email), then Claude workers, then "Other agents" (Cursor and
+  // other non-Grok bots).
+  const rankOf = (k) => { const i = live.orchestrators.findIndex((o) => o.id === k); return k === "other" ? 1e4 : k === "claude" ? 1e3 : i < 0 ? 999 : i; };
+  const ordered = Object.keys(groups).sort((a, b) => rankOf(a) - rankOf(b));
+  for (const k of ordered) { const g = groups[k]; delete groups[k]; groups[k] = g; }
   const working = live.bots.filter((b) => b.state === "working").length;
   document.getElementById("botsum").textContent = live.bots.length ? working + " working now · " + live.bots.length + " total" : "";
   const el = document.getElementById("bots");
@@ -836,7 +868,7 @@ function renderDecisions() {
   if (sig === dqSig) return;
   dqSig = sig;
   const open = q.open.filter((d) => dqMatches(d));
-  const sources = [["all", "All"], ["todo", "To-dos"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport !== "cursor" && o.transport !== "linear-bot").map((o) => [o.id, o.name])];
+  const sources = [["all", "All"], ["todo", "To-dos"], ["claude", "Claude"], ...(live.orchestrators || []).filter((o) => o.id !== "claude" && o.transport === "linear").map((o) => [o.id, o.name])];
   const counts = Object.fromEntries(sources.map(([k]) => [k, q.open.filter((d) => dqMatches(d, k)).length]));
   const nTodo = q.open.filter((d) => d.kind === "task").length, nDec = q.open.length - nTodo;
   const waiting = [nDec ? nDec + " decision" + (nDec === 1 ? "" : "s") : "", nTodo ? nTodo + " to-do" + (nTodo === 1 ? "" : "s") : ""].filter(Boolean).join(" · ");

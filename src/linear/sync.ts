@@ -38,6 +38,18 @@ export async function ingestIssue(hub: Hub, issue: LinearIssue) {
     `SELECT comment_id FROM own_comments WHERE comment_id = ANY($1)`, [issue.comments.map((c) => c.id)])).map((r) => r.comment_id));
   for (const c of [...issue.comments].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     if (ownIds.has(c.id)) continue;
+    // A Linear app agent is known by its own user. It also works for colleagues: only the owner's tickets count.
+    const app = hub.linearApps.find((x) => x.email === c.author_email);
+    if (app) {
+      if (issue.identifier === app.ticket || !issue.assignee_email || !hub.myAccounts.includes(issue.assignee_email)) continue;
+      const own = parseComment(c.body, { ticket: issue.identifier, fallbackAgent: app.id }).actions
+        .filter((a) => a.type === "checkpoint" || a.type === "done" || a.type === "blocked");
+      const actions: HubAction[] = own.length ? own : [{ type: "note", agent: app.id, body: c.body.trim().slice(0, 1500) }];
+      for (const [i, a] of actions.entries()) {
+        if (await applyAction(hub, issue.identifier, { ...a, agent: app.id } as HubAction, `${c.id}#${i}`, c.created_at, null, null)) applied++;
+      }
+      continue;
+    }
     const parsed = parseComment(c.body, { ticket: issue.identifier, fallbackAgent });
     errors.push(...parsed.errors.map((e) => `${issue.identifier} comment ${c.id}: ${e}`));
     const actions = parsed.actions.map((a) => ({ ...a, agent: qualifiedName(a.agent, c.author_email) }) as HubAction);

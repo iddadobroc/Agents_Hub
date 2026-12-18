@@ -9,6 +9,7 @@ import { importClaudeCodeUsage } from "./usage/claude-code-local.js";
 import { Chat } from "./chat/chat.js";
 import { TicketRouter } from "./chat/assign.js";
 import { ClaudeRunner, findClaudeExe } from "./chat/runner.js";
+import { Standby, isStandbyMode } from "./chat/standby.js";
 import { LimitsProbe } from "./usage/claude-limits.js";
 import { DeliveryChecker } from "./review/delivery-check.js";
 import { checkOnDemand } from "./core/ondemand.js";
@@ -38,7 +39,7 @@ const backup = async (why: string) => {
 await backup("startup");
 setInterval(() => void backup("every 6h"), 6 * 3600e3);
 const linear = config.linear.apiKey ? new LinearClient(config.linear.apiKey) : null;
-const hub = new Hub(db, linear ? { postComment: (ticket, body) => linear.createComment(ticket, body) } : null, { myAccounts: config.myAccounts });
+const hub = new Hub(db, linear ? { postComment: (ticket, body, parentId) => linear.createComment(ticket, body, parentId) } : null, { myAccounts: config.myAccounts });
 // Bots created by mistake from a file name in a comment ("grok-protocol.md"): removed if they never did anything.
 for (const n of await hub.pruneNonBots((l) => NOT_BOT_RE.test(l))) console.log(`[agents] removed non-bot ${n}`);
 
@@ -55,7 +56,13 @@ for (const ch of await chat.channels()) {
 }
 // Linear-only bots with a chat channel (ChatGPT Dot): messages go to their channel ticket, replies come back by Bot ID.
 for (const b of config.linearBots) {
-  await chat.setChannel({ account: b.id, label: b.label, ticket: b.ticket, transport: "linear-bot" });
+  const app = b.email && b.mention ? { id: b.id, email: b.email, mention: b.mention, ticket: b.ticket } : null;
+  await chat.setChannel({ account: b.id, label: b.label, ticket: b.ticket, transport: app ? "linear-app" : "linear-bot" });
+  if (app) {
+    hub.linearApps.push(app);
+    // Counts as one of the owner's bots, so it shows in the "mine" scope.
+    if (config.myAccounts[0]) await hub.noteAccount(app.id, config.myAccounts[0], new Date(0).toISOString());
+  }
   console.log(`[chat] ${b.label} (${b.id}) channel on ${b.ticket}`);
 }
 // Cursor Cloud Agents (Neon, Grok 4.7): chat channel, replies, usage and directive steering through the API.
@@ -78,6 +85,16 @@ const runner = new ClaudeRunner(hub, chat, {
   exe: claudeExe, cwd: process.cwd(), model: config.chat.model, effort: config.chat.effort,
   maxRunsPerHour: config.chat.maxRunsPerHour, maxGrokRepliesPerHour: config.chat.maxGrokRepliesPerHour, timeoutMs: config.chat.timeoutMs,
 });
+// Standby orchestrator: a Cursor bot (default: the one labelled "Astra") answers for Claude while Claude is out of usage.
+const standbyBot = config.standby.bot || config.cursor.bots.find((b) => b.label.toLowerCase() === "astra")?.id || "";
+const standby = cursor && standbyBot ? new Standby(hub, chat, {
+  bot: standbyBot, protocolTicket: config.cursor.bots.find((b) => b.id === standbyBot)?.protocolTicket, defaultMode: isStandbyMode(config.standby.mode) ? config.standby.mode : "auto", maxGrokPerHour: config.standby.maxGrokPerHour,
+}) : null;
+if (standby) {
+  runner.standby = standby;
+  standby.onBack = () => runner.kick("decision");
+  console.log(`[standby] ${standbyBot} answers for Claude when Claude is out of usage (mode ${await standby.mode()})`);
+}
 chat.onMessage = (m) => runner.notify(m);
 const checker = new DeliveryChecker(hub, { exe: claudeExe, cwd: process.cwd(), myAccounts: config.myAccounts, ...config.deliveryChecks });
 await checker.start();
@@ -121,6 +138,7 @@ const app = createApp({
   hub,
   chat,
   runner,
+  standby: standby ?? undefined,
   limits,
   checker,
   onDemand: { defaults: config.onDemand, accounts: config.myAccounts },

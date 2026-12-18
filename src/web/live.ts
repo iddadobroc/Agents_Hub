@@ -5,6 +5,7 @@ import type { ClaudeRunner } from "../chat/runner.js";
 import { CHAT_MODELS, CHAT_EFFORTS } from "../chat/runner.js";
 import { loadLimits, type LimitsProbe } from "../usage/claude-limits.js";
 import { getGrokReplySettings } from "../chat/pause.js";
+import type { Standby } from "../chat/standby.js";
 import type { DeliveryChecker } from "../review/delivery-check.js";
 import { onDemandState, type OnDemandSettings } from "../core/ondemand.js";
 import { listDecisions, needsHumanTickets } from "../core/decisions.js";
@@ -32,7 +33,7 @@ export async function labelDescriptions(hub: Hub): Promise<Record<string, string
   try { return JSON.parse(row.value); } catch { return {}; }
 }
 
-export async function buildLive(hub: Hub, chat: Chat | undefined, runner: ClaudeRunner | undefined, limitsProbe?: LimitsProbe, checker?: DeliveryChecker, onDemand?: { defaults: OnDemandSettings; accounts: string[] }, cursor?: CursorBridge) {
+export async function buildLive(hub: Hub, chat: Chat | undefined, runner: ClaudeRunner | undefined, limitsProbe?: LimitsProbe, checker?: DeliveryChecker, onDemand?: { defaults: OnDemandSettings; accounts: string[] }, cursor?: CursorBridge, standby?: Standby) {
   const [fleet, descriptions, channels, messages] = await Promise.all([
     hub.fleetStatus(24, "mine"),
     labelDescriptions(hub),
@@ -99,7 +100,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
         cursor: cursorBy.get(a.id) ?? null,
         open_claims: a.open_claims,
       };
-    }), descriptions)
+    }), descriptions, hub.myAccounts)
     .sort((x, y) => (x.account ?? "").localeCompare(y.account ?? "") || x.display.localeCompare(y.display));
 
   // Claude usage: plan limits (5-hour / weekly, as in Claude's "Your usage limits" card) and where the use goes,
@@ -125,6 +126,9 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       default_effort: runner?.state.defaultEffort ?? null,
       grok_reply: await (async () => { const g = await getGrokReplySettings(hub.db);
         return { model: g.model ?? runner?.state.defaultModel ?? null, effort: g.effort ?? runner?.state.defaultEffort ?? null }; })(),
+      standby: standby && (await standby.label()) ? {
+        bot: standby.opts.bot, label: await standby.label(), mode: await standby.mode(), out: await standby.out(), active: await standby.active(),
+      } : null,
     },
     ...(await Promise.all(channels.map(async (c) => {
       const u = accounts.find((x) => x.account === c.account);
@@ -132,7 +136,7 @@ export async function buildLive(hub: Hub, chat: Chat | undefined, runner: Claude
       const queued = messages.filter((m) => m.deliveries?.[c.account]?.status === "queued").length;
       return {
         id: c.account, name: c.label, transport: c.transport ?? "linear",
-        role: c.transport === "cursor" ? `Cursor agent · ${c.account}` : c.transport === "linear-bot" ? `Linear bot · ${c.account}` : `Grok orchestrator · ${c.account.split("@")[0]}`,
+        role: c.transport === "cursor" ? `Cursor agent · ${c.account}` : c.transport === "linear-bot" ? `Linear bot · ${c.account}` : c.transport === "linear-app" ? "Linear app agent" : `Grok orchestrator · ${c.account.split("@")[0]}`,
         state: !c.deliver ? "paused" : !c.ticket ? "offline" : lm && Date.now() - new Date(lm.ts).getTime() < 20 * 60e3 ? "online" : "idle",
         channel_ticket: c.ticket, deliver: c.deliver, queued,
         quota: u ? { weekly_used_pct: u.weekly_used_pct, resets_at: u.resets_at, on_demand_usd: u.on_demand_usd, reported_at: u.reported_at,
@@ -280,17 +284,25 @@ async function decisionsLive(hub: Hub, channels: { account: string; label: strin
 
 /**
  * Account 2's bots got their own labels (<prefix>2-*); their older history sits under the account-1-style
- * name on the same account (<prefix>-founders@<account-2>). On an account that has any <prefix>2-* bot, fold each
- * <prefix>-* card into its <prefix>2-* twin: one card per bot, newest activity, claims and today's numbers summed.
+ * name on the same account (<prefix>-founders@<account-2>). Fold only on Grok2: one card per bot,
+ * newest activity, claims and today's numbers summed.
  */
 export function foldLegacyGrokBots<B extends { name: string; label: string; display: string; kind: string; account: string | null; state: string; last: { ts: Date | string } | null; items_today: number; share_today: number | null; open_claims: number }>(
-  bots: B[], descriptions: Record<string, string>,
+  bots: B[], descriptions: Record<string, string>, accounts: readonly string[] = [],
 ): B[] {
-  const newAccounts = new Set(bots.filter((b) => b.kind === "grok" && b.label.startsWith(`${BOT_PREFIX}2-`)).map((b) => b.account));
+  // MY_ACCOUNTS defines Grok1/Grok2. Even a checkpoint can come from the wrong account
+  // (e.g. Claude commenting on a Grok2 ticket). Infer from activity only on unconfigured hubs.
+  const is2 = (b: B) => b.kind === "grok" && b.label.startsWith(`${BOT_PREFIX}2-`);
+  const secondAccounts = new Set<string | null>();
+  if (accounts[1]) secondAccounts.add(accounts[1]);
+  if (!accounts.length) {
+    for (const b of bots) if (is2(b) && b.last) secondAccounts.add(b.account);
+  }
   const out = new Map<string, B>();
   const rank = (s: string) => ["working", "finished", "recent", "paused", "throttled", "account_paused", "idle"].indexOf(s);
   for (const b of bots) {
-    const legacy = b.kind === "grok" && newAccounts.has(b.account) && b.label.startsWith(`${BOT_PREFIX}-`);
+    if (is2(b) && !secondAccounts.has(b.account)) continue; // ghost card on the wrong account
+    const legacy = b.kind === "grok" && secondAccounts.has(b.account) && b.label.startsWith(`${BOT_PREFIX}-`);
     const label = legacy ? `${BOT_PREFIX}2-` + b.label.slice(BOT_PREFIX.length + 1) : b.label;
     const key = `${label}@${b.account ?? ""}`;
     const cur: B = legacy ? { ...b, label, name: b.name.replace(b.label, label), display: displayName(label, descriptions) } : b;

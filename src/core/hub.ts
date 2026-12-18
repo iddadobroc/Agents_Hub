@@ -47,8 +47,12 @@ export interface ClaimResult {
 
 /** Optional outbound channel (Linear) used to wake agents that only listen to Linear comments. */
 export interface Notifier {
-  postComment(ticket: string, body: string): Promise<string | null>;
+  /** `parentId`: reply in that comment's thread. */
+  postComment(ticket: string, body: string, parentId?: string): Promise<string | null>;
 }
+
+/** A bot that is a Linear app user (e.g. a shared team agent): it signs its comments and wakes on a mention or a reply in its thread. */
+export interface LinearApp { id: string; email: string; mention: string; ticket: string }
 
 const AGENT_COLS = `id, name, kind, owner, role, linear_label, external_ids, daily_token_budget::float8 AS daily_token_budget,
   status, notes, created_at, last_seen_at, (token_hash IS NOT NULL) AS has_token, account, accounts_seen`;
@@ -60,6 +64,9 @@ export class Hub {
   chatIngest: ((ticket: string, c: { id: string; body: string; created_at: string; author_email: string | null }) => Promise<unknown>) | null = null;
   /** Cursor bots: a directive is also steered into the bot's running Cursor agent (src/cursor/bridge.ts). */
   directiveForward: ((to: Agent, id: number, comment: string) => Promise<string | null>) | null = null;
+
+  /** Linear app agents (LINEAR_BOTS with `email` and `mention`), by hub agent name. */
+  linearApps: LinearApp[] = [];
 
   constructor(public db: Db, public notifier: Notifier | null = null, opts: { myAccounts?: string[] } = {}) {
     this.myAccounts = (opts.myAccounts ?? []).map((s) => s.toLowerCase());
@@ -777,10 +784,12 @@ export class Hub {
     const to = d.toAgentId ? await this.agentById(d.toAgentId) : null;
     let deliverOn: string | null = null;
     let stopped = false;
+    // A Linear app agent only wakes in its own thread: a plain comment on its work ticket would reach nobody.
+    const app = to ? this.linearApps.find((x) => x.id === to.name) : undefined;
     if (to && !to.has_token) {
       // The pause/resume notice itself must reach the bot.
       stopped = d.kind === "pause" || d.kind === "resume" ? false : await this.stoppedByOwner(to);
-      if (!stopped) deliverOn = (await this.workingTicket(to.id, d.ticket)) ?? d.ticket?.toUpperCase() ?? (await this.lastTicket(to.id));
+      if (!stopped) deliverOn = app?.ticket ?? (await this.workingTicket(to.id, d.ticket)) ?? d.ticket?.toUpperCase() ?? (await this.lastTicket(to.id));
     } else if (!to && d.ticket) deliverOn = d.ticket.toUpperCase();
     const delivery: "posted" | "hub" | "held" = to?.has_token ? "hub" : deliverOn ? "posted" : "held";
 
@@ -797,7 +806,7 @@ export class Hub {
 
     const comment = renderDirectiveComment(id, to?.name ?? null, d.kind ?? "instruction",
       deliverOn && d.ticket && deliverOn !== d.ticket.toUpperCase() ? `(About ${d.ticket.toUpperCase()}.) ${d.text}` : d.text);
-    const posted = deliverOn ? await this.postDirective(id, deliverOn, comment) : false;
+    const posted = deliverOn ? await this.postDirective(id, deliverOn, comment, app) : false;
     let steered: string | null = null;
     if (to && to.kind !== "grok" && LINEAR_BOT_KINDS.has(to.kind) && !stopped && this.directiveForward) {
       try { steered = await this.directiveForward(to, id, comment); } catch (e) {
@@ -811,10 +820,30 @@ export class Hub {
     };
   }
 
-  private async postDirective(id: number, ticket: string, comment: string): Promise<boolean> {
+  /**
+   * Post to a Linear app agent on its channel ticket. The first comment mentions it, which opens its agent session;
+   * later ones reply in that thread, so it keeps one conversation (a new mention would open a new, empty session).
+   */
+  async postToLinearApp(app: LinearApp, body: string): Promise<string | null> {
+    if (!this.notifier) return null;
+    const key = `linear_app:thread:${app.id}:${app.ticket}`;
+    const [root] = await this.db.query<{ value: string }>(`SELECT value FROM kv WHERE key = $1`, [key]);
+    if (root) {
+      try { return await this.notifier.postComment(app.ticket, body, root.value); }
+      catch (e) {
+        // Only a deleted thread starts a new one: after a network error the reply may have been posted.
+        if (!/not found|parent/i.test((e as Error).message)) throw e;
+      }
+    }
+    const id = await this.notifier.postComment(app.ticket, `${body}\n\n${app.mention}`);
+    if (id) await this.db.query(`INSERT INTO kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [key, id]);
+    return id;
+  }
+
+  private async postDirective(id: number, ticket: string, comment: string, app?: LinearApp): Promise<boolean> {
     if (!this.notifier) return false;
     try {
-      const commentId = await this.notifier.postComment(ticket, comment);
+      const commentId = app ? await this.postToLinearApp(app, comment) : await this.notifier.postComment(ticket, comment);
       if (commentId) {
         await this.db.query(`UPDATE directives SET linear_comment_id = $2, delivery = 'posted' WHERE id = $1`, [id, commentId]);
         await this.db.query(`INSERT INTO own_comments (comment_id, ticket) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [commentId, ticket]);
@@ -840,7 +869,8 @@ export class Hub {
     let n = 0;
     for (const h of held) {
       const text = h.ticket && h.ticket !== ticket.toUpperCase() ? `(About ${h.ticket}.) ${h.text}` : h.text;
-      if (await this.postDirective(h.id, ticket.toUpperCase(), renderDirectiveComment(h.id, h.to_agent, h.kind, text))) n++;
+      const app = this.linearApps.find((x) => x.id === h.to_agent);
+      if (await this.postDirective(h.id, app?.ticket ?? ticket.toUpperCase(), renderDirectiveComment(h.id, h.to_agent, h.kind, text), app)) n++;
     }
     return n;
   }

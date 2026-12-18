@@ -20,7 +20,7 @@ export interface ChatMessage {
   author_kind: "human" | "claude" | "grok" | "system";
   recipients: Participant[];
   text: string;
-  deliveries: Record<string, { status: "posted" | "queued" | "failed" | "held"; comment_id?: string; at?: string; reason?: string; wake?: "ok" | "failed" | "none"; wake_error?: string; via?: string; agent_id?: string; run_id?: string }>;
+  deliveries: Record<string, { status: "posted" | "queued" | "failed" | "held"; comment_id?: string; at?: string; reason?: string; wake?: "ok" | "failed" | "none"; wake_error?: string; via?: string; agent_id?: string; run_id?: string; standby?: boolean }>;
   source: string;
   meta?: Record<string, unknown>;
 }
@@ -28,11 +28,13 @@ export interface ChatMessage {
  * transport "linear" = Grok orchestrator on a channel ticket; "cursor" = Cursor Cloud Agent (account = its Bot ID);
  * "linear-bot" = a bot with no API that reads its own channel ticket (ChatGPT Dot; account = its Bot ID). It posts as the
  * owner's Linear user, so its replies are recognised by their `Bot ID:` line.
+ * "linear-app" = a Linear app agent (e.g. a shared team agent; account = its hub name, see Hub.linearApps): one comment thread on its channel
+ * ticket, replies recognised by its Linear user.
  */
 export interface Channel { account: string; label: string; ticket: string | null; deliver: boolean; transport?: string }
 export type Delivery = ChatMessage["deliveries"][string];
 /** Bots that only get chat messages that name them: an "everyone" message would spend their quota for nothing. */
-export const NAMED_ONLY = new Set(["cursor", "linear-bot"]);
+export const NAMED_ONLY = new Set(["cursor", "linear-bot", "linear-app"]);
 /** Sends a chat message to a Cursor bot (src/cursor/bridge.ts). */
 export interface CursorTransport { deliver(msg: ChatMessage, ch: Channel, from: string, to: string): Promise<Delivery> }
 
@@ -91,7 +93,7 @@ export class Chat {
     return this.hub.db.query<Channel>(`SELECT account, label, ticket, deliver, transport FROM chat_channels ORDER BY transport DESC, label`);
   }
 
-  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean; transport?: "linear" | "cursor" | "linear-bot" }) {
+  async setChannel(c: { account: string; label: string; ticket?: string | null; deliver?: boolean; transport?: "linear" | "cursor" | "linear-bot" | "linear-app" }) {
     await this.hub.db.query(
       `INSERT INTO chat_channels (account, label, ticket, deliver, transport) VALUES ($1,$2,$3,COALESCE($4,true),COALESCE($5,'linear'))
        ON CONFLICT (account) DO UPDATE SET label = EXCLUDED.label, ticket = COALESCE(EXCLUDED.ticket, chat_channels.ticket),
@@ -223,6 +225,27 @@ export class Chat {
     await this.setDelivery(msg.id, ch.account, d);
   }
 
+  /**
+   * Standby (src/chat/standby.ts): hand a message meant for Claude to a Cursor bot standing in for it, with `note` on
+   * top. Recorded as a delivery of the original message to that bot (`standby: true`). False when it can't be sent.
+   */
+  async relay(msg: ChatMessage, account: string, note: string): Promise<boolean> {
+    const channels = await this.channels();
+    const ch = channels.find((c) => c.account === account);
+    if (!ch || ch.transport !== "cursor" || !this.cursor) return false;
+    if (!ch.deliver) { await this.setDelivery(msg.id, account, { status: "queued", reason: `${ch.label} paused`, standby: true }); return false; }
+    const from = await this.nameOf(msg.author, channels);
+    const copy: ChatMessage = { ...msg, text: `${note}\n\n---\n\n${msg.text}`, meta: { ...(msg.meta ?? {}), standby: true } };
+    let d: Delivery;
+    try {
+      d = await this.cursor.deliver(copy, ch, from, `Claude (${ch.label} standing in)`);
+    } catch (e) {
+      d = { status: "failed", reason: (e as Error).message.slice(0, 200) };
+    }
+    await this.setDelivery(msg.id, account, { ...d, standby: true });
+    return d.status === "posted";
+  }
+
   /** "Send now" on a held message: post it to its Grok(s) and wake them. */
   async sendHeld(id: number): Promise<number> {
     const [m] = await this.hub.db.query<ChatMessage>(`SELECT * FROM chat_messages WHERE id = $1`, [id]);
@@ -253,7 +276,9 @@ export class Chat {
     ].join("\n");
     let commentId: string | null = null;
     try {
-      commentId = await this.hub.notifier.postComment(ch.ticket!, body);
+      const app = ch.transport === "linear-app" ? this.hub.linearApps.find((x) => x.id === ch.account) : undefined;
+      if (ch.transport === "linear-app" && !app) throw new Error(`${ch.label} is not configured in LINEAR_BOTS`);
+      commentId = app ? await this.hub.postToLinearApp(app, body) : await this.hub.notifier.postComment(ch.ticket!, body);
       if (commentId) await this.hub.db.query(`INSERT INTO own_comments (comment_id, ticket) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [commentId, ch.ticket]);
     } catch (e) {
       await this.setDelivery(msg.id, ch.account, { status: "failed", reason: (e as Error).message.slice(0, 200) });
@@ -333,7 +358,10 @@ export class Chat {
     if (own.length) return null;
     const email = c.author_email.toLowerCase();
     let author: Participant, kind: ChatMessage["author_kind"];
-    if (ch.transport === "linear-bot" ? findBotId(c.body) === ch.account : email === ch.account) { author = ch.account; kind = "grok"; }
+    const byBot = ch.transport === "linear-bot" ? findBotId(c.body) === ch.account
+      : ch.transport === "linear-app" ? this.hub.linearApps.some((x) => x.id === ch.account && x.email === email)
+      : email === ch.account;
+    if (byBot) { author = ch.account; kind = "grok"; }
     else if (myAccounts.includes(email)) { author = OWNER; kind = "human"; }
     else return null;
     const { recipients, text } = await this.parseMentions(c.body);

@@ -116,12 +116,12 @@ export class LinearClient {
     if (!data.issueUpdate?.success) throw new Error("Linear issueUpdate failed");
   }
 
-  async createComment(identifier: string, body: string): Promise<string | null> {
+  async createComment(identifier: string, body: string, parentId?: string): Promise<string | null> {
     const issue = await this.issue(identifier);
     if (!issue) throw new Error(`Linear issue ${identifier} not found`);
     const data: any = await this.gql(
       `mutation C($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }`,
-      { input: { issueId: issue.linear_id, body } },
+      { input: { issueId: issue.linear_id, body, ...(parentId ? { parentId } : {}) } },
     );
     return data.commentCreate?.comment?.id ?? null;
   }

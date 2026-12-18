@@ -19,6 +19,17 @@ describe("parseComment: existing Grok formats", () => {
     for (const body of Object.values(REAL)) expect(findBotId(body)).toBe("grok-owner-founders-2");
   });
 
+  it("finishes a bot id crossing the 400-character boundary without scanning later mentions", () => {
+    const id = "grok-owner-founders";
+    for (const prefix of ["", "Bot ID: `"]) {
+      const head = " ".repeat(393 - prefix.length) + prefix;
+      expect(findBotId(head + id + "`")).toBe(id);
+    }
+    expect(findBotId(" ".repeat(393) + "grok-protocol.md")).toBeNull();
+    expect(findBotId(" ".repeat(400) + id)).toBeNull();
+    expect(findBotId(" ".repeat(393) + id + "\nBot ID: grok-other")).toBe(id);
+  });
+
   it("maps CLAIM to a ticket-level claim", () => {
     for (const body of [REAL.claimBold, REAL.claimTitle]) {
       const { actions } = parseComment(body, { ticket: "BOT-3003" });
@@ -359,5 +370,24 @@ describe("Grok usage reports", () => {
     expect(u.weekly_used_pct).toBe(61);
     expect((await db.query(`SELECT 1 FROM account_usage`)).length).toBe(1);
     await db.close();
+  });
+});
+
+describe("manual_action blocks with structured fields", () => {
+  it("renders instructions given as a list of objects and keeps plain-string links", () => {
+    const block = {
+      type: "manual_action", title: "Clear placeholder website", owner: "alex",
+      instructions: [{ slug: "example-co", url: "https://app.dealroom.co/companies/example-co", action: "clear website field" }],
+      links: ["https://app.dealroom.co/companies/example-co", "https://linear.app/x/issue/BOT-1"],
+      urls: ["https://app.dealroom.co/companies/sample-co", "https://app.dealroom.co/companies/example-co"],
+    };
+    const r = parseComment("Bot ID: grok-owner2-founders-3\n```hub\n" + JSON.stringify(block) + "\n```", { ticket: "BOT-1" });
+    expect(r.errors).toEqual([]);
+    const a = r.actions[0] as any;
+    expect(a.context).not.toContain("[object Object]");
+    expect(a.context).toContain("1. slug: example-co");
+    expect(a.links.map((l: any) => l.url)).toEqual([
+      "https://app.dealroom.co/companies/example-co", "https://linear.app/x/issue/BOT-1", "https://app.dealroom.co/companies/sample-co",
+    ]);
   });
 });

@@ -41,7 +41,12 @@ const isBotId = (id: string) => !TICKET_ID_RE.test(id) && !NOT_BOT_RE.test(id);
 
 /** Pick the bot id mentioned in the head of a comment. */
 export function findBotId(text: string): string | null {
-  const head = text.slice(0, 400);
+  // Finish the token at the cutoff: a partial ID would register a separate bot.
+  let end = 400;
+  if (/[a-z0-9._-]/i.test(text.charAt(end - 1))) {
+    while (/[a-z0-9._-]/i.test(text.charAt(end))) end++;
+  }
+  const head = text.slice(0, end);
   const labelled = head.match(BOT_ID_LABELLED_RE)?.[1];
   if (labelled && isBotId(labelled)) return labelled.toLowerCase();
   for (const m of head.matchAll(BOT_ID_RE_G)) {
@@ -255,14 +260,18 @@ function normaliseBlock(raw: any, defaultAgent: string | null): HubAction | { er
       const title = String(raw.title ?? raw.question ?? raw.action ?? "").trim();
       if (!title) return { error: task ? "manual_action needs a title (the action for the owner)" : "decision needs a title (the question for the owner)" };
       const options = Array.isArray(raw.options) ? raw.options.filter((o: unknown) => typeof o === "string" || (o && typeof o === "object")) : undefined;
-      const links = Array.isArray(raw.links) ? raw.links.filter((l: any) => l && typeof l.url === "string").map((l: any) => ({ label: String(l.label ?? l.url), url: String(l.url) })) : undefined;
-      return { type: "decision", agent, title, context: raw.context != null ? String(raw.context) : undefined, options, links,
+      // Links: [{label,url}] or plain URL strings; bots also put URLs in `urls`.
+      const linkList = [...(Array.isArray(raw.links) ? raw.links : []), ...(Array.isArray(raw.urls) ? raw.urls : [])]
+        .map((l: any) => typeof l === "string" ? { label: l, url: l } : l && typeof l.url === "string" ? { label: String(l.label ?? l.url), url: String(l.url) } : null)
+        .filter((l: any, i: number, a: any[]): l is { label: string; url: string } => !!l && /^https?:\/\//.test(l.url) && a.findIndex((x: any) => x?.url === l.url) === i);
+      const links = linkList.length ? linkList : undefined;
+      return { type: "decision", agent, title, context: blockText(raw.context), options, links,
         recommended: raw.recommended != null ? String(raw.recommended) : undefined, category: raw.category ? String(raw.category) : undefined,
         priority: raw.priority ? String(raw.priority) : undefined, ticket: raw.ticket ? String(raw.ticket) : undefined,
         dedupe_key: raw.dedupe_key ? String(raw.dedupe_key) : undefined,
         ...(task ? { kind: "task" as const, owner: raw.owner === "engineers" ? "engineers" as const : "owner" as const,
           follow_up: raw.follow_up != null ? String(raw.follow_up) : undefined,
-          context: raw.instructions != null ? String(raw.instructions) : raw.context != null ? String(raw.context) : undefined } : {}) };
+          context: blockText(raw.instructions) ?? blockText(raw.context) } : {}) };
     }
     case "decision_done": {
       const id = Number(String(raw.id ?? raw.decision ?? "").replace(/^D-/i, ""));
@@ -272,6 +281,16 @@ function normaliseBlock(raw: any, defaultAgent: string | null): HubAction | { er
     default:
       return { error: `unknown hub block type ${JSON.stringify(raw.type)}` };
   }
+}
+
+/** Free text from a block field that bots send as a string, a list of strings or a list of objects (one line each). */
+function blockText(v: unknown): string | undefined {
+  if (v == null || v === "") return undefined;
+  if (typeof v !== "object") return String(v);
+  const line = (x: unknown): string => x == null ? "" : typeof x !== "object" ? String(x)
+    : Object.entries(x as Record<string, unknown>).filter(([, val]) => val != null && val !== "")
+      .map(([k, val]) => `${k}: ${typeof val === "object" ? JSON.stringify(val) : String(val)}`).join(" · ");
+  return Array.isArray(v) ? v.map((x, i) => `${i + 1}. ${line(x)}`).join("\n") : line(v);
 }
 
 const toList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []);

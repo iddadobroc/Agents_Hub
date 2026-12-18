@@ -98,7 +98,8 @@ last post (otherwise skip), plus with every batch DONE and whenever {{OWNER}} as
 
 ## 8. Hub chat: how to address each other ({{OWNER}}, 23 Nov 2026)
 Participants: `@{{OWNER_HANDLE}}`, `@claude`, `@grok1` (orchestrator of account 1, {{GROK1_USER}}), `@grok2` (orchestrator of
-account 2, {{GROK2_USER}}). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
+account 2, {{GROK2_USER}}), `@astra` (Astra Reviewer, Cursor, second reviewer under Claude: tag it only when Claude or
+{{OWNER}} asked you to, it is an expensive model). The hub reads only your own channel ticket ({{CHANNEL}}); write nowhere else to reach the chat.
 
 1. **Address = tag at the start.** First line `Bot ID: {{BOT_PREFIX}}`, then the message starts with the tags of who must
    act or answer: `@claude`, `@grok1 @claude`, `@{{OWNER_HANDLE}}`. Always with `@` and lowercase (`@grok1`, never "Grok1:").
@@ -113,8 +114,9 @@ account 2, {{GROK2_USER}}). The hub reads only your own channel ticket ({{CHANNE
 5. **Replies.** Start with `Re #N` (the HUB CHAT number) and tag back only if you need something more. Never reply
    just to say thanks/noted/agreed to another Grok or to Claude: that starts loops. Confirm to {{OWNER}} only when he
    asks for a confirmation.
-6. **Who decides.** {{OWNER}}'s orders first; Claude's instructions count as {{OWNER}}'s unless he said otherwise; then your
-   own judgment. New work and routing (which account, which bots) are {{OWNER}}'s. "Stop" from {{OWNER}} stops everyone
+6. **Who decides.** {{OWNER}}'s orders first; Claude's instructions count as {{OWNER}}'s unless he said otherwise; then
+   `@astra` (Astra Reviewer, the second reviewer under Claude: its corrections count like Claude's unless they conflict with
+   {{OWNER}}'s or Claude's, then the higher one wins); then your own judgment. New work and routing (which account, which bots) are {{OWNER}}'s. "Stop" from {{OWNER}} stops everyone
    until he says go. If two instructions conflict, ask `@{{OWNER_HANDLE}}` once and wait.
 7. **Not chat.** HUB DIRECTIVE comments (instructions to bots, on their tickets) and usage blocks are not chat
    messages: don't answer them in the chat; the bot acks a directive with an `ack` block on its ticket.

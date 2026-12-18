@@ -9,6 +9,7 @@ import { buildLive } from "./web/live.js";
 import type { CursorBridge } from "./cursor/bridge.js";
 import type { Chat } from "./chat/chat.js";
 import type { ClaudeRunner } from "./chat/runner.js";
+import { type Standby, isStandbyMode } from "./chat/standby.js";
 import { isChatModel, isChatEffort } from "./chat/runner.js";
 import { setClaudePaused, setGrokReplySettings } from "./chat/pause.js";
 import type { LimitsProbe } from "./usage/claude-limits.js";
@@ -25,6 +26,7 @@ export interface AppDeps {
   baseUrl: string;
   chat?: Chat;
   runner?: ClaudeRunner;
+  standby?: Standby;
   /** Claude plan limits (5-hour / weekly), refreshed while Mission Control is open. */
   limits?: LimitsProbe;
   /** Opus 5.5 quality check when a bot posts DONE. */
@@ -97,7 +99,7 @@ export function createApp(deps: AppDeps) {
   app.get("/", (c) => c.html(missionHtml));
   app.get("/api/live", async (c) => {
     void deps.limits?.maybeRefresh(); // background; the page shows the stored value meanwhile
-    return c.json(await buildLive(hub, deps.chat, deps.runner, deps.limits, deps.checker, deps.onDemand, deps.cursor));
+    return c.json(await buildLive(hub, deps.chat, deps.runner, deps.limits, deps.checker, deps.onDemand, deps.cursor, deps.standby));
   });
   app.post("/api/claude/limits", async (c) => c.json({ limits: (await deps.limits?.maybeRefresh(true)) ?? null, error: deps.limits?.lastError ?? null }));
 
@@ -163,6 +165,20 @@ export function createApp(deps: AppDeps) {
     if (effort != null && !isChatEffort(effort)) return c.json({ error: `unknown effort ${effort}` }, 400);
     await setGrokReplySettings(hub.db, { model, effort });
     return c.json({ ok: true, model, effort });
+  });
+
+  // Standby orchestrator mode: auto (only while Claude is out of usage) | on (always) | off.
+  app.post("/api/claude/standby", async (c) => {
+    if (!deps.standby) return c.json({ error: "no standby bot configured" }, 400);
+    const body = await c.req.json().catch(() => ({}));
+    if (!isStandbyMode(body?.mode)) return c.json({ error: "mode must be auto, on or off" }, 400);
+    await deps.standby.setMode(body.mode);
+    const label = (await deps.standby.label()) ?? "the standby bot";
+    await deps.chat?.post({ author: OWNER, kind: "system", text: body.mode === "on"
+      ? `${label} stands in for Claude from now on (switched on by ${OWNER_NAME}): messages for Claude go to ${label}.`
+      : body.mode === "auto" ? `Standby on auto: ${label} answers for Claude only while Claude has no usage left.`
+      : `Standby off: messages for Claude always go to Claude.` });
+    return c.json({ ok: true, mode: body.mode });
   });
 
   app.post("/api/claude/pause", async (c) => {
@@ -621,6 +637,11 @@ export function createApp(deps: AppDeps) {
       name: String(f.name), role: f.role === "orchestrator" ? "orchestrator" : "worker", owner: String(f.owner || "") || undefined,
       daily_token_budget: f.daily_token_budget ? Number(f.daily_token_budget) : undefined,
     });
+    // "<Bot ID>@<account local part>" (e.g. a new Grok bot not yet seen on Linear): bind it to that account now,
+    // so its card shows before its first comment. A later comment from Linear still wins.
+    const local = agent.name.includes("@") ? agent.name.split("@").pop()!.toLowerCase() : null;
+    const email = local ? hub.myAccounts.find((a) => a.split("@")[0].toLowerCase() === local) : undefined;
+    if (email) await hub.noteAccount(agent.name, email, new Date(0).toISOString());
     return showToken(c, agent.name, token!);
   });
 
