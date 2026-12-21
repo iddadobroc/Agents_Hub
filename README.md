@@ -316,9 +316,9 @@ for your own work:
    `src/review/delivery-check.ts`, and `CORESIGNAL_SCRIPT` in `src/core/paths.ts`. Replace the tool names and
    rules with your own.
 
-A packaged skill for AI agents is in [`skill/agents-hub/`](skill/agents-hub/SKILL.md) (setup, worker protocol,
-comment protocol, orchestrator loop, templates): give it to your agent and it sets the hub up and follows the
-protocol for you.
+Prefer to let your agent do it? A packaged **Agents Hub skill** (guided setup, worker and comment protocols,
+the fleet review loop, playbooks for coding, research, support, content and data curation, ticket templates) is
+available on [Agensi](https://www.agensi.io): install it and your agent sets the hub up and runs the protocol for you.
 
 ## License
 

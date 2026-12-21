@@ -45,5 +45,5 @@ desktop.ini
 .cursor/
 AGENTS.md
 
-# Packaged skill archives (built from skill/<name>/ for marketplaces)
-skill/*.zip
+# Packaged skill for marketplaces (sold separately) and its listing assets
+skill/
