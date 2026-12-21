@@ -48,7 +48,12 @@ export async function connectFolder(hub: Hub, opts: { name: string; role?: "work
   const claudeMd = path.join(dir, "CLAUDE.md");
   if (agent.role === "worker" && !existsSync(claudeMd)) {
     const template = readFileSync(path.join(PROJECT_ROOT, "orchestrator", "worker-CLAUDE.md"), "utf8");
-    writeFileSync(claudeMd, template.replaceAll("{{AGENT}}", agent.name));
+    // Team-specific worker rules live in orchestrator/worker-local.md (gitignored) and replace {{LOCAL_RULES}}.
+    const localPath = path.join(PROJECT_ROOT, "orchestrator", "worker-local.md");
+    const local = existsSync(localPath) ? readFileSync(localPath, "utf8").trim() : "";
+    const text = template.replaceAll("{{AGENT}}", agent.name)
+      .replace(/^\{\{LOCAL_RULES\}\}\r?\n?/m, local ? local + "\n" : "");
+    writeFileSync(claudeMd, text);
   }
   return { agent: agent.name, role: agent.role, dir };
 }

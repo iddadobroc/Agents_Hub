@@ -189,7 +189,7 @@ export class CursorBridge implements CursorTransport {
 
   private preamble(b: CursorBot) {
     return [
-      `You are **${b.display}** (Bot ID \`${b.id}\`), one of ${OWNER_NAME}'s Dealroom curation bots, running as a Cursor Cloud Agent.`,
+      `You are **${b.display}** (Bot ID \`${b.id}\`), one of ${OWNER_NAME}'s bots, running as a Cursor Cloud Agent.`,
       `Before acting, read your protocol in Linear ${b.protocolTicket} (description) and follow it: \`Bot ID: ${b.id}\` in the first line of every Linear comment, claims, checkpoints, hub blocks, directives and acks.`,
       "Work only on the tickets this message names (they carry your label). Never use Gmail, Google Calendar or Slack.",
       "The message below comes from the Agents Hub chat (" + OWNER_NAME + ", Claude the orchestrator, the Grok orchestrators).",

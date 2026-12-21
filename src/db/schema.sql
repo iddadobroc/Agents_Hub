@@ -49,7 +49,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS events_source_ref_idx ON events(source, source
 
 CREATE TABLE IF NOT EXISTS claims (
   id            BIGSERIAL PRIMARY KEY,
-  entity_key    TEXT NOT NULL,                     -- dealroom:company:<id>, linear:BOT-123, ...
+  entity_key    TEXT NOT NULL,                     -- crm:company:<id>, linear:BOT-123, ...
   agent_id      INT NOT NULL REFERENCES agents(id),
   ticket        TEXT,
   note          TEXT,

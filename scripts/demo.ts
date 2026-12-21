@@ -82,18 +82,18 @@ await db.query(`INSERT INTO kv (key, value) VALUES ('linear:bot_labels', $1) ON 
 
 // What each one is doing (latest event = the card's line); claims make a bot "working".
 await ev(f1, 4, "checkpoint", "DEMO-110", "CHECKPOINT 3 (12/30): 9 founders verified with LinkedIn, 2 duplicates logged for the Enhancement Bot");
-await hub.claim(f1, ["dealroom:company:northwind-pay", "dealroom:company:lumen-ledger"], { ticket: "DEMO-110", source: "linear" });
+await hub.claim(f1, ["crm:company:northwind-pay", "crm:company:lumen-ledger"], { ticket: "DEMO-110", source: "linear" });
 await ev(f2, 38, "checkpoint", "DEMO-112", "CHECKPOINT 2 (15/25): 13 founders linked, woman-founder tag only with an explicit source");
 await ev(e1, 55, "done", "DEMO-105", "DONE — 18 pairs: 11 merged (same domain), 7 left for the final review");
 await ev(r1, 95, "checkpoint", "DEMO-130", "CHECKPOINT 1 (10/40): 8 rounds verified, 2 duplicates deleted (old values logged)");
 await ev(p1, 900, "done", "DEMO-120", "DONE — pilot investor: 263 portfolio companies compared, 6 links added");
 await ev(f21, 2, "checkpoint", "DEMO-111", "CHECKPOINT 4 (18/30): 14 founders linked, 2 skipped (identity unclear)");
-await hub.claim(f21, ["dealroom:company:greenloop"], { ticket: "DEMO-111", source: "linear" });
+await hub.claim(f21, ["crm:company:greenloop"], { ticket: "DEMO-111", source: "linear" });
 await ev(f22, 70, "checkpoint", "DEMO-140", "CHECKPOINT 2 (40/60): 37 HQs written from registry evidence, 3 flagged");
 await ev(e2, 25, "checkpoint", "DEMO-160", "CHECKPOINT 1 (12/50): 10 dead domains marked inactive, 2 rebrands moved to aliases");
 await ev(r2, 40, "done", "DEMO-131", "DONE — 32 rounds checked, 5 retyped as Growth Equity (non VC), 1 flagged");
 await ev(neon, 9, "checkpoint", "DEMO-130", "Batch B (20/40): rounds verified against press releases, investors matched");
-await hub.claim(neon, ["dealroom:company:solace-energy"], { ticket: "DEMO-130", source: "linear" });
+await hub.claim(neon, ["crm:company:solace-energy"], { ticket: "DEMO-130", source: "linear" });
 await ev(g47, 130, "done", "DEMO-160", "DONE — 25 websites fixed, 3 left empty (no own site)");
 await ev(astra, 15, "note", "DEMO-150", "Second-opinion sample: 10 founders checked, 1 title corrected (CTO → co-founder & advisor)");
 await ev(dot, 48, "checkpoint", "DEMO-140", "CHECKPOINT (12/25): HQ cities from company websites, 2 left for a human");

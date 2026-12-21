@@ -577,7 +577,7 @@ export class Hub {
       const [seen] = await this.db.query(`INSERT INTO kv (key, value) VALUES ($1, '1') ON CONFLICT DO NOTHING RETURNING key`, [flag]);
       if (seen) {
         const msg = `You have used ${Math.round((100 * used) / agent.daily_token_budget)}% of today's token budget. ` +
-          `Save tokens: skip re-reading pages you already read, batch Dealroom reads, keep checkpoints short.`;
+          `Save tokens: skip re-reading pages you already read, batch your reads, keep checkpoints short.`;
         await this.addEvent({ agentId, type: "alert", body: msg, source: "system" });
         await this.issueDirective({ from: null, toAgentId: agentId, ticket: await this.currentTicketOf(agentId), text: msg, kind: "budget" });
       }

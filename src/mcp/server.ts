@@ -15,12 +15,12 @@ const fail = (message: string) => ({ content: [{ type: "text" as const, text: JS
 
 const ticketId = z.string().regex(/^[A-Za-z][A-Za-z0-9]*-\d+$/, "Linear identifier like BOT-123").describe("Linear issue identifier, e.g. BOT-123");
 const entityKeys = z.array(z.string().min(3)).min(1).max(200)
-  .describe('Entity keys, e.g. "dealroom:company:<id or slug>", "dealroom:investor:<slug>", "dealroom:person:<id>". Lower-cased by the hub.');
+  .describe('Entity keys "<system>:<type>:<id>", e.g. "crm:company:<id>", "repo:file:src/app.ts", "shop:product:<sku>". Lower-cased by the hub.');
 
-export const HUB_INSTRUCTIONS = `Agents Hub: shared state for every AI agent (Claude, Grok, others) working on Dealroom Linear tickets.
+export const HUB_INSTRUCTIONS = `Agents Hub: shared state for every AI agent (Claude, Grok, others) working on shared Linear tickets.
 Protocol:
 1. Before working on a ticket call get_briefing(ticket). Follow open directives first and ack them.
-2. Before writing to a Dealroom entity, claim it. If the claim returns a conflict, skip that entity: another agent owns it.
+2. Before writing to an entity (a record, file, account...), claim it. If the claim returns a conflict, skip that entity: another agent owns it.
 3. Every ~5 items post_update(type="checkpoint") (it also renews your claims). Post "done" with the entity keys you finished; "blocked" with why.
 4. Save what others must know with remember(): kind "warning" for traps, "decision" for rulings, scope = ticket or "global".
 5. Report usage with report_usage (today's totals so far) at least twice a day and at the end of a run.
@@ -167,7 +167,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   }, async ({ id, note }) => ok({ acked: await hub.ackDirective(agent, id, note) }));
 
   server.registerTool("ask_decision", {
-    description: "Put a question in " + OWNER_NAME + "'s decisions queue (Mission Control): use it for everything only " + OWNER_NAME + " can decide (routing, new work, splits/re-pointing, duplicates claimed on both sides, unicorn HQ, uncertain cases). One question per item, 2-5 concrete options, your recommendation, short context with evidence links. The answer comes back to you in the hub chat; after applying it call close_decision.",
+    description: "Put a question in " + OWNER_NAME + "'s decisions queue (Mission Control): use it for everything only " + OWNER_NAME + " can decide (routing, new work, splits/re-pointing, irreversible or risky changes, conflicting evidence, uncertain cases). One question per item, 2-5 concrete options, your recommendation, short context with evidence links. The answer comes back to you in the hub chat; after applying it call close_decision.",
     inputSchema: {
       title: z.string().min(5).max(200).describe("The question, short (e.g. 'Merge e2e_3 into testerarmy_yc_x26?')"),
       context: z.string().max(4000).optional().describe("What happened, the evidence, what each option means (a few lines, plain text)"),
@@ -186,7 +186,7 @@ export function buildMcpServer(hub: Hub, agent: Agent, opts: { baseUrl?: string;
   });
 
   server.registerTool("ask_manual_action", {
-    description: "Put a to-do in " + OWNER_NAME + "'s decisions queue for something only they (by hand in Dealroom/Linear/elsewhere) or the engineers can do: a profile or edit the connector/bots can't make, a platform bug, missing access. Never ask for it only in the chat. Title = the action ('Create the person profile for Jane Doe'); instructions = exactly what to do, step by step, with the values to enter; links to the pages. They get the buttons Done / Not needed (engineers: also 'Reported to engineers'). follow_up = what YOU do after they click Done (e.g. 'link the new profile as founder of X'): then their click comes back to you in the hub chat and you close_decision after the follow-up; without follow_up the click closes it.",
+    description: "Put a to-do in " + OWNER_NAME + "'s decisions queue for something only they (by hand in your data system, Linear or elsewhere) or the engineers can do: a profile or edit the connector/bots can't make, a platform bug, missing access. Never ask for it only in the chat. Title = the action ('Create the person profile for Jane Doe'); instructions = exactly what to do, step by step, with the values to enter; links to the pages. They get the buttons Done / Not needed (engineers: also 'Reported to engineers'). follow_up = what YOU do after they click Done (e.g. 'link the new profile as founder of X'): then their click comes back to you in the hub chat and you close_decision after the follow-up; without follow_up the click closes it.",
     inputSchema: {
       title: z.string().min(5).max(200).describe("The action, imperative and short"),
       instructions: z.string().min(5).max(4000).describe("What to do, step by step, with the exact values/fields and why the bots can't do it"),

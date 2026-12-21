@@ -505,7 +505,7 @@ export function createApp(deps: AppDeps) {
     return c.html(
       <Layout title="Quality" path="/quality">
         <h1>Quality trend</h1>
-        <p class="muted">From the orchestrator's review samples, checked in production Dealroom. Error rate = minor issues + wrong over sampled items. Categories show which mistakes recur; a category that keeps coming back means its Trap or rule isn't working.</p>
+        <p class="muted">From the orchestrator's review samples, checked against the live data. Error rate = minor issues + wrong over sampled items. Categories show which mistakes recur; a category that keeps coming back means its Trap or rule isn't working.</p>
         {totals.length === 0 ? <p class="muted">No sampled reviews yet.</p> : <>
           <h2>Fleet, per week</h2>
           <table><tr><th>Week of</th><th>Samples</th><th>Correct</th><th>Minor</th><th>Wrong</th><th>Fixed by Claude</th><th>Error rate</th><th>Recurring categories</th></tr>

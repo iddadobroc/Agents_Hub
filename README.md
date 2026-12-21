@@ -1,13 +1,14 @@
 # Agents Hub
 
 A local coordination hub for a fleet of AI agents from different vendors (**Claude**, **Grok Bots**, **Cursor Cloud
-Agents** on any model, **ChatGPT** bots and shared **Linear app agents**) that curate data on shared Linear tickets. It gives every agent one place to share context, avoid working on the same records, report
+Agents** on any model, **ChatGPT** bots and shared **Linear app agents**) that work on shared Linear tickets. It gives every agent one place to share context, avoid working on the same records, report
 usage, and receive instructions. It also gives the human owner a single screen to watch, steer and pause the
 whole fleet.
 
-It was built for a data-curation team at [Dealroom](https://dealroom.co): bots add founders, verify funding
-rounds, merge duplicates and fix profiles, working through tickets in Linear. The design applies to any team
-running several LLM agents on one ticket tracker.
+It was born inside a data-curation team at [Dealroom](https://dealroom.co), where it coordinates bots that add
+founders, verify funding rounds, merge duplicates and fix profiles through Linear tickets. Nothing in the hub is
+tied to that use: it works for any team running several LLM agents on one ticket tracker, for any kind of work
+(code, research, support, content, data). See [Adapting it to your team](#adapting-it-to-your-team).
 
 ![Mission Control: decisions queue, orchestrators and other agents, on-demand budget and the shared chat (demo data)](docs/mission-control.png)
 
@@ -95,7 +96,7 @@ flowchart LR
 
 | Area | What it does |
 |---|---|
-| **Claims** | Leases on entity keys (`dealroom:company:<uuid>`, …), 2 h by default and renewed by checkpoints. A second agent gets a conflict with the holder, ticket and expiry. Closing a ticket releases its claims. |
+| **Claims** | Leases on entity keys (`<system>:<type>:<id>`, e.g. `crm:company:<id>`, `repo:file:src/app.ts`), 2 h by default and renewed by checkpoints. A second agent gets a conflict with the holder, ticket and expiry. Closing a ticket releases its claims. |
 | **Briefings and memory** | Typed memory per ticket and global (`warning`, `decision`, `need`, `finding`, `note`). `get_briefing` returns the ticket, warnings and decisions first, open directives, active agents, claims and recent activity in one call. |
 | **Directives** | Instructions and corrections to one bot or to everyone on a ticket, posted as a Linear comment (which wakes Grok routines) and acknowledged with an `ack` block. They are held while the owner has paused that bot or account. |
 | **Chat** | Owner ↔ Claude ↔ Grok orchestrators (and Cursor agents). A message for a Grok is posted on its channel ticket and an optional webhook wakes it. Claude's replies run headless Claude Code (`claude -p`) under the owner's own login, with a selectable model and effort, a loop guard and a pause button. |
@@ -233,7 +234,8 @@ embedded database at a time: stop the hub before `resync`, `rebuild` or `agent:c
   agent's token (never printed). Write your own `CLAUDE.md` in this folder with your orchestrator's rules; the
   author's is private.
 - **Claude workers**: `npm run connect -- claude-founders-1 --dir workers/founders-1`, then open Claude Code in that
-  folder; it gets a worker `CLAUDE.md` from `orchestrator/worker-CLAUDE.md`.
+  folder; it gets a worker `CLAUDE.md` from `orchestrator/worker-CLAUDE.md`, with your team's rules from
+  `orchestrator/worker-local.md` (local, not published) in place of its `{{LOCAL_RULES}}` line.
 - **Grok bots**: create `orchestrator/grok-accounts.json` (local, not published):
 
   ```json
@@ -258,7 +260,7 @@ stick, a private cloud folder), never through git:
 | Settings and keys | `.env` | Yes (or fill a new one from `.env.example`). |
 | Database: chat, memory, decisions, reviews, usage history | `data/pglite/` (backups in `data/backups/`) | Optional: without it the hub starts empty and re-reads recent Linear activity (`npm run resync -- 72`). Copy it only with the hub **stopped**. |
 | Orchestrator rules | `CLAUDE.md` in the hub folder | Yes, if you use a Claude orchestrator. |
-| Private Grok material | `orchestrator/grok-accounts.json`, `grok-protocol-local.md`, your skills in `orchestrator/skills/` | If you use them. |
+| Private Grok material | `orchestrator/grok-accounts.json`, `grok-protocol-local.md`, `worker-local.md`, your skills in `orchestrator/skills/` | If you use them. |
 | Claude Code skills and memory | `~/.claude/skills/`, `~/.claude/projects/<this folder>/memory/` | If you use them. |
 | MCP tokens | `.mcp.json` | No: run `npm run connect -- claude-orchestrator` on the new machine (it issues a fresh token). |
 
@@ -290,6 +292,37 @@ npm run typecheck
 
 Each test file opens its own embedded database: on a machine short of memory, or with the hub running, use
 `npx vitest run --no-file-parallelism`.
+
+## Adapting it to your team
+
+The hub knows nothing about your domain: an agent, a ticket, an entity key and a rule are just text. To use it
+for your own work:
+
+1. **Pick an entity-key convention** for what your agents must not edit at the same time, `<system>:<type>:<id>`:
+   `repo:file:src/api/users.ts` for coding agents, `crm:account:4512` for sales research, `zendesk:ticket:991`
+   for support, `cms:article:pricing-page` for content. Write it in each parent ticket.
+2. **Write the job rules in Linear**: one parent ticket per job (goal, what agents may change, rules, a
+   **Traps** section the orchestrator keeps up to date) and child tickets as batches of items.
+3. **Give each agent its instructions**: `orchestrator/worker-CLAUDE.md` for Claude workers (your rules in
+   `orchestrator/worker-local.md`), `orchestrator/grok-protocol.md` for bots that work through Linear comments
+   (your rules in `orchestrator/grok-protocol-local.md`). Despite its name, the comment protocol fits any bot that
+   can comment on Linear, whatever its vendor.
+4. **Write your orchestrator's `CLAUDE.md`**: who decides what, how often it reviews, how it samples and
+   corrects. The orchestrator skill in this repo's author setup is private; the supervision loop is described in
+   [How it works](#how-it-works).
+5. **Adjust the headless Claude prompts** if you use Claude's chat replies, the standby orchestrator or delivery
+   checks. They are written for the author's data-curation setup (which connectors and skills to use, what may
+   be written on its own): `src/chat/runner.ts` (`CHAT_TOOLS` and the system prompt), `src/chat/standby.ts`,
+   `src/review/delivery-check.ts`, and `CORESIGNAL_SCRIPT` in `src/core/paths.ts`. Replace the tool names and
+   rules with your own.
+
+A packaged skill for AI agents is in [`skill/agents-hub/`](skill/agents-hub/SKILL.md) (setup, worker protocol,
+comment protocol, orchestrator loop, templates): give it to your agent and it sets the hub up and follows the
+protocol for you.
+
+## License
+
+[MIT](LICENSE) © 2026 Davide Corbo
 
 ## Status and ideas
 

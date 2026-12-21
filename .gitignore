@@ -44,3 +44,6 @@ desktop.ini
 # --- Grok Build (Cursor) local config: holds the hub token ---
 .cursor/
 AGENTS.md
+
+# Packaged skill archives (built from skill/<name>/ for marketplaces)
+skill/*.zip

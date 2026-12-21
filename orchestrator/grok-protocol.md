@@ -25,11 +25,11 @@ You never choose batches yourself: {{OWNER}} decides which account gets the work
 assigns it to you.
 
 ## 2. Claim
-Keep your usual claim comment (`**CLAIM** — Bot ID: <your Bot ID> …`). When you know which Dealroom entities you
+Keep your usual claim comment (`**CLAIM** — Bot ID: <your Bot ID> …`). When you know which entities (records, files, accounts...) you
 will edit, list them in a hub block in the same comment (uuid preferred, else slug):
 
 ```hub
-{"type":"claim","entities":["dealroom:company:<uuid>","dealroom:company:<uuid>"]}
+{"type":"claim","entities":["crm:company:<id>","crm:company:<id>"]}
 ```
 
 If the hub then replies with a **HUB DIRECTIVE** listing entities "held by" another agent, skip those entities
@@ -110,7 +110,7 @@ account 2, {{GROK2_USER}}), `@astra` (Astra Reviewer, Cursor, second reviewer un
    decision only he can take (new work, routing, merges in doubt, stop/start); the other Grok only for
    coordination that needs its action (it is woken and spends quota).
 4. **One clear ask.** End with the ask on its own line: `Question:` or `Action needed:`, with ticket ids
-   (BOT-xxxxx) and Dealroom URLs/ids. Several unrelated asks → several short messages.
+   (BOT-xxxxx) and the URLs/ids of the records involved. Several unrelated asks → several short messages.
 5. **Replies.** Start with `Re #N` (the HUB CHAT number) and tag back only if you need something more. Never reply
    just to say thanks/noted/agreed to another Grok or to Claude: that starts loops. Confirm to {{OWNER}} only when he
    asks for a confirmation.

@@ -2,7 +2,8 @@
   "name": "agents-hub",
   "version": "0.1.0",
   "private": true,
-  "description": "Dealroom Agents Hub: shared context, claims, usage and orchestration for Claude and Grok bots working on Linear.",
+  "description": "Agents Hub: shared context, claims, usage and orchestration for fleets of AI agents from any vendor working on Linear tickets.",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"
